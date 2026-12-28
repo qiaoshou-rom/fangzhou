@@ -13,11 +13,14 @@ on:
         options: [fangzhou, vm-kvm]
         default: fangzhou
       memory_mb:
-        # 与探针支持档对齐（旧自由文本含 10240，探针会 exit 2 白烧一轮）；
-        # 8192 云真内存门禁 avail>=10240MB、RSS 峰 <9728MB（探针内判据）
-        description: "vm-kvm guest 内存档（8192=云16GB真内存专项）"
+        # 与探针支持档对齐；8192 已云 PASS（boot10s/guest7.77GiB），
+        # 门禁 avail>=10240MB、RSS 峰 <9728MB；10240=10G 探针档，
+        # 门禁 avail>=12288MB（MEM+2048）、RSS 峰 <11776MB（MEM+1536），
+        # 云 16GB avail 约14GB 可过（探针内判据）。默认保持 8192，
+        # 10240 云验 PASS 前不升默认、不回退 8G。
+        description: "vm-kvm guest 内存档（8192=已PASS默认 / 10240=10G探针）"
         type: choice
-        options: ["4096", "6144", "8192"]
+        options: ["4096", "6144", "8192", "10240"]
         default: "8192"
       probe:
         description: "fangzhou 模式附加探针（矩阵后跑，失败不掩盖矩阵结果）"
@@ -160,9 +163,10 @@ jobs:
             fangzhou-vm-cache-
       - name: 引擎安装（官方来源下载+哈希校验）
         run: ./bin/peter-vm install
-      - name: 虚拟机大内存专项（8192 真内存，门禁10240/RSS<9728/900s，探针内判据）
+      - name: 虚拟机大内存专项（8192已PASS/10240探针，真内存门禁MEM+2048/RSS<MEM+1536/900s，探针内判据）
+        # 8192: 门禁10240/RSS<9728；10240: 门禁12288/RSS<11776（云16GB适配）
         # 探针最坏外层预算 up1800+install320+launch340+shot240+down120
-        # 约47min < 60min step 上限；KVM 正常分钟级（4096 boot9s 实测）
+        # 约47min < 60min step 上限；KVM 正常分钟级（8192 boot10s 实测）
         timeout-minutes: 60
         run: |
           runtime/android-sdk/emulator/emulator -accel-check || true
