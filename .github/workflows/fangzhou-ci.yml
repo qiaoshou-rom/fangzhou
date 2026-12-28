@@ -49,7 +49,7 @@ jobs:
       - name: 系统依赖（bwrap/Xvfb/软件渲染）
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils
+          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils zstd
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: 恢复转换/引擎缓存（滚动 key 不绑 tar 哈希，restore 取最近同片）
@@ -64,6 +64,8 @@ jobs:
             fangzhou/peter-android-vm/runtime/apksim-spike/.engine-installed
             fangzhou/peter-android-vm/runtime/linux-apk
             fangzhou/peter-android-vm/runtime/android-sdk/platforms/android-36
+            fangzhou/peter-android-vm/runtime/android-sdk/build-tools/35.0.0
+            fangzhou/peter-android-vm/runtime/translator-spike/bridge
           key: fangzhou-cache-v2-shard${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
             fangzhou-cache-v2-shard${{ matrix.shard }}-
@@ -89,8 +91,16 @@ jobs:
         continue-on-error: true
         run: |
           python3 bin/install-simulator-engine.py
+          python3 bin/install-bridge.py && python3 bin/install-bridge.py --check
           python3 bin/fetch-probe-assets.py --only all
           python3 bin/fetch-probe-assets.py --check
+          # pkgprobe 重建 probeapp 需 build-tools 35: install 只装 config 的 34,
+          # 且 34 的 d8 对 KeystoreProbe 匿名类 NPE (2026-12-28 本地模拟云工具链实锤)
+          if [ ! -x runtime/android-sdk/build-tools/35.0.0/d8 ]; then
+            export JAVA_HOME="$PWD/runtime/java"
+            yes | runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0"
+          fi
+          ls runtime/android-sdk/build-tools/35.0.0/d8
       - name: MuPDF 开 PDF 探针（仅 shard0，预加载 syslib 路线验证）
         if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
         continue-on-error: true
@@ -98,7 +108,7 @@ jobs:
       - name: F-Droid 安装闭环探针（仅 shard0，session 回调原文捕获）
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
-        run: bash bin/fdroid-closure-probe.sh || true
+        run: bash bin/fdroid-closure-probe.sh --app "Fossify Calendar" || true
       - name: PackageInstaller 回调探针（仅 shard0，F-Droid 卡 Preparing 定性）
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
