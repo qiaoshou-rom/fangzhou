@@ -23,9 +23,14 @@ jobs:
           ls -la; ls bin || true
           ./bin/peter-vm --help || ./bin/peter-vm help || true
           ./bin/peter-vm install
+      - name: install apksim engine
+        working-directory: fangzhou/peter-android-vm
+        run: |
+          python3 bin/install-apksim-engine.py
+          python3 bin/install-apksim-engine.py --check
       - name: fangzhou matrix
         working-directory: fangzhou/peter-android-vm
-        run: python3 bin/apksim-matrix.py --manifest config/samples-batch2.json --fetch --min-avail 800
+        run: python3 bin/apksim-matrix.py --manifest config/samples-batch2.json --fetch --min-avail 800 --fail-on-zero-pass
       - name: evidence
         if: always()
         uses: actions/upload-artifact@v4
