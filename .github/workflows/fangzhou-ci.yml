@@ -18,7 +18,7 @@ jobs:
           mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
           find fangzhou -maxdepth 2 | head -80
       - name: fangzhou help and install
-        working-directory: fangzhou
+        working-directory: fangzhou/peter-android-vm
         run: |
           ls -la; ls bin || true
           ./bin/peter-vm --help || ./bin/peter-vm help || true
@@ -29,6 +29,6 @@ jobs:
         with:
           name: fangzhou-ci-evidence
           path: |
-            fangzhou/artifacts/
-            fangzhou/logs/
+            fangzhou/peter-android-vm/artifacts/
+            fangzhou/peter-android-vm/logs/
           retention-days: 14
