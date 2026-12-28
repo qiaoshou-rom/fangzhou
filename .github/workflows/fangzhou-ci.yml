@@ -13,7 +13,11 @@ on:
         options: [fangzhou, vm-kvm]
         default: fangzhou
       memory_mb:
-        description: "vm-kvm guest 内存档 4096/6144/8192/10240"
+        # 与探针支持档对齐（旧自由文本含 10240，探针会 exit 2 白烧一轮）；
+        # 8192 云真内存门禁 avail>=10240MB、RSS 峰 <9728MB（探针内判据）
+        description: "vm-kvm guest 内存档（8192=云16GB真内存专项）"
+        type: choice
+        options: ["4096", "6144", "8192"]
         default: "8192"
       probe:
         description: "fangzhou 模式附加探针（矩阵后跑，失败不掩盖矩阵结果）"
@@ -156,10 +160,14 @@ jobs:
             fangzhou-vm-cache-
       - name: 引擎安装（官方来源下载+哈希校验）
         run: ./bin/peter-vm install
-      - name: 虚拟机大内存专项（8G/10G/ROM，真内存不再靠分层等效）
+      - name: 虚拟机大内存专项（8192 真内存，门禁10240/RSS<9728/900s，探针内判据）
+        # 探针最坏外层预算 up1800+install320+launch340+shot240+down120
+        # 约47min < 60min step 上限；KVM 正常分钟级（4096 boot9s 实测）
         timeout-minutes: 60
         run: |
           runtime/android-sdk/emulator/emulator -accel-check || true
+          free -m
+          ./bin/mem4096-ab-probe.sh --selftest "${{ inputs.memory_mb }}"
           stdbuf -oL -eL ./bin/mem4096-ab-probe.sh "${{ inputs.memory_mb }}"
       - name: 回传截图与日志
         if: always()
