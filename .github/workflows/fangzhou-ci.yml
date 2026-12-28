@@ -1,41 +1,144 @@
+# 方舟 GitHub Actions（2026-12-28 公开仓 qiaoshou-rom/fangzhou 已建、探针实锤4核/16GB/KVM）
+# 仓内形态：peter-apk-tool.tar.gz 解压多一层 peter-android-vm/，working-directory 须对准该层
+# （install 首跑挂因即路径错）。闭环见 CLOUD-ITERATION.md，打包用 bin/cloud-pack.sh。
+# 合规：只作 APK 测试 CI，不用作通用算力/挖矿/常驻服务。
 name: fangzhou-ci
-on: [workflow_dispatch]
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "fangzhou=直跑首帧矩阵 / vm-kvm=虚拟机大内存专项"
+        type: choice
+        options: [fangzhou, vm-kvm]
+        default: fangzhou
+      memory_mb:
+        description: "vm-kvm guest 内存档 4096/6144/8192/10240"
+        default: "8192"
+      probe:
+        description: "fangzhou 模式附加探针（矩阵后跑，失败不掩盖矩阵结果）"
+        type: choice
+        options: [none, mupdf, fdroid, all]
+        default: none
+
+permissions:
+  contents: read
+
 jobs:
   fangzhou:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    if: inputs.mode == 'fangzhou'
+    runs-on: ubuntu-latest   # 公开仓 4vCPU/16GB；私有仓 2vCPU/8GB
+    timeout-minutes: 120     # 单 job 上限 360，主动收紧防挂死烧额度
+    strategy:
+      fail-fast: false       # 一片挂不拖全队，死因各自回传
+      matrix:
+        shard: [0, 1, 2, 3]  # 样本分片并行，每 job 独立 4核/16GB；样本少时减片
+    env:
+      FANGZHOU_SHARD: ${{ matrix.shard }}
+      FANGZHOU_SHARDS: "4"
+    defaults:
+      run:
+        working-directory: fangzhou/peter-android-vm
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils openjdk-21-jre-headless unzip curl python3
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo chmod 666 /dev/kvm || true
-          free -m; nproc; ls -l /dev/kvm
-      - name: unpack fangzhou
+      - name: 解包方舟（仓内 tar 解压多一层 peter-android-vm/）
+        working-directory: .
         run: |
           mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
-          find fangzhou -maxdepth 2 | head -80
-      - name: fangzhou help and install
-        working-directory: fangzhou/peter-android-vm
+          ls fangzhou/peter-android-vm/bin | head
+      - name: 系统依赖（bwrap/Xvfb/软件渲染）
         run: |
-          ls -la; ls bin || true
-          ./bin/peter-vm --help || ./bin/peter-vm help || true
-          ./bin/peter-vm install
-      - name: install apksim engine
-        working-directory: fangzhou/peter-android-vm
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils
+          # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: 恢复转换/引擎缓存（actions/cache 上限约10GB/仓）
+        uses: actions/cache@v4
+        with:
+          path: |
+            fangzhou/peter-android-vm/state/sim-cache
+            fangzhou/peter-android-vm/state/turbo-cache
+            fangzhou/peter-android-vm/runtime/downloads
+            fangzhou/peter-android-vm/artifacts/external
+            fangzhou/peter-android-vm/runtime/apksim-spike/rootfs
+            fangzhou/peter-android-vm/runtime/apksim-spike/.engine-installed
+          key: fangzhou-cache-${{ hashFiles('peter-apk-tool.tar.gz') }}
+          restore-keys: fangzhou-cache-
+      - name: 云上直连适配（无 egress 代理/CA 刷新）
         run: |
-          python3 bin/install-apksim-engine.py
-          python3 bin/install-apksim-engine.py --check
-      - name: fangzhou matrix
-        working-directory: fangzhou/peter-android-vm
-        run: python3 bin/apksim-matrix.py --manifest config/samples-batch2.json --fetch --min-avail 800 --fail-on-zero-pass
-      - name: evidence
+          unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
+          echo "PETER_EGRESS_REFRESH_FAST=1" >> "$GITHUB_ENV"
+          free -m; nproc
+      - name: 引擎安装（官方来源下载+哈希校验，见 README/SELECTION）
+        run: ./bin/peter-vm install
+      - name: apksim 引擎安装（包内不带 rootfs, 官方 ghcr 固定 digest 逐层校验; cache 命中跳过）
+        # 2026-12-28 云首跑教训: 缺这步矩阵 8 样本瞬间 fail 还报 Success
+        run: python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check
+      - name: 方舟首帧矩阵（16GB 真内存，门禁可放宽但保留防自伤）
+        # 样本不入仓：--manifest 读 config/samples-batch2.json，
+        # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
+        # 样本（F-Droid 官方源）并验 sha256，cache 命中零下载。
+        run: python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass
+      - name: MuPDF 开 PDF 探针（仅 shard0，预加载 syslib 路线验证）
+        if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
+        continue-on-error: true
+        run: bash bin/mupdf-sim-open-probe.sh || true
+      - name: F-Droid 安装闭环探针（仅 shard0，session 回调原文捕获）
+        if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
+        continue-on-error: true
+        run: bash bin/fdroid-closure-probe.sh || true
+      - name: PackageInstaller 回调探针（仅 shard0，F-Droid 卡 Preparing 定性）
+        if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
+        continue-on-error: true
+        run: bash bin/pkgprobe-probe.sh || true
+      - name: 失败快速定位（死因分布进 job summary，本地不用翻全量日志）
+        if: always()
+        run: |
+          python3 bin/fail-diagnose.py --batch logs/ >> "$GITHUB_STEP_SUMMARY" || true
+      - name: 回传截图与日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fangzhou-ci-evidence
+          name: fangzhou-evidence-shard${{ matrix.shard }}
+          path: |
+            fangzhou/peter-android-vm/artifacts/
+            fangzhou/peter-android-vm/logs/
+          retention-days: 14
+
+  vm-kvm:
+    if: inputs.mode == 'vm-kvm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: fangzhou/peter-android-vm
+    steps:
+      - uses: actions/checkout@v4
+      - name: 解包方舟
+        working-directory: .
+        run: mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
+      - name: KVM 权限（runner 有 /dev/kvm，需 udev 放行；嵌套虚拟化非官方支持，实测为准）
+        run: |
+          ls -l /dev/kvm || echo "no /dev/kvm: 回退 TCG"
+          sudo chmod 666 /dev/kvm || true
+          egrep -c '(vmx|svm)' /proc/cpuinfo || true
+          free -m
+      - uses: actions/cache@v4
+        with:
+          path: |
+            fangzhou/peter-android-vm/runtime/downloads
+            fangzhou/peter-android-vm/state/avd
+          key: fangzhou-vm-cache-${{ hashFiles('peter-apk-tool.tar.gz') }}
+          restore-keys: fangzhou-vm-cache-
+      - name: 引擎安装（官方来源下载+哈希校验）
+        run: ./bin/peter-vm install
+      - name: 虚拟机大内存专项（8G/10G/ROM，真内存不再靠分层等效）
+        run: ./bin/mem4096-ab-probe.sh "${{ inputs.memory_mb }}"
+      - name: 回传截图与日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fangzhou-vm-evidence
           path: |
             fangzhou/peter-android-vm/artifacts/
             fangzhou/peter-android-vm/logs/
