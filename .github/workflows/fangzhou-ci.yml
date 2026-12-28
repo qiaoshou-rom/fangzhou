@@ -81,7 +81,7 @@ jobs:
         # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
         # 样本（F-Droid 官方源）并验 sha256，cache 命中零下载。
         run: python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass
-      - name: 探针资产取件（仅 shard0+probe: simulator 引擎官方源校验 + fdroid/mupdf 样本 manifest 取件）
+      - name: 探针资产取件（仅 shard0+probe simulator 引擎官方源校验 + fdroid/mupdf 样本 manifest 取件）
         if: matrix.shard == 0 && inputs.probe != 'none'
         continue-on-error: true
         run: |
