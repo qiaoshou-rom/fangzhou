@@ -130,7 +130,7 @@ jobs:
   vm-kvm:
     if: inputs.mode == 'vm-kvm'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 75   # 云#13 TCG 挂53min: KVM后正常分钟级, 75封顶
     defaults:
       run:
         working-directory: fangzhou/peter-android-vm
@@ -157,7 +157,10 @@ jobs:
       - name: 引擎安装（官方来源下载+哈希校验）
         run: ./bin/peter-vm install
       - name: 虚拟机大内存专项（8G/10G/ROM，真内存不再靠分层等效）
-        run: ./bin/mem4096-ab-probe.sh "${{ inputs.memory_mb }}"
+        timeout-minutes: 60
+        run: |
+          runtime/android-sdk/emulator/emulator -accel-check || true
+          stdbuf -oL -eL ./bin/mem4096-ab-probe.sh "${{ inputs.memory_mb }}"
       - name: 回传截图与日志
         if: always()
         uses: actions/upload-artifact@v4
