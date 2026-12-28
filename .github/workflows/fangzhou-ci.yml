@@ -52,7 +52,7 @@ jobs:
           sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: 恢复转换/引擎缓存（actions/cache 上限约10GB/仓）
+      - name: 恢复转换/引擎缓存（滚动 key 不绑 tar 哈希，restore 取最近同片）
         uses: actions/cache@v4
         with:
           path: |
@@ -64,8 +64,11 @@ jobs:
             fangzhou/peter-android-vm/runtime/apksim-spike/.engine-installed
             fangzhou/peter-android-vm/runtime/linux-apk
             fangzhou/peter-android-vm/runtime/android-sdk/platforms/android-36
-          key: fangzhou-cache-${{ hashFiles('peter-apk-tool.tar.gz') }}
-          restore-keys: fangzhou-cache-
+          key: fangzhou-cache-v2-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: |
+            fangzhou-cache-v2-shard${{ matrix.shard }}-
+            fangzhou-cache-v2-
+            fangzhou-cache-
       - name: 云上直连适配（无 egress 代理/CA 刷新）
         run: |
           unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
@@ -81,7 +84,7 @@ jobs:
         # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
         # 样本（F-Droid 官方源）并验 sha256，cache 命中零下载。
         run: python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass
-      - name: 探针资产取件（仅 shard0+probe simulator 引擎官方源校验 + fdroid/mupdf 样本 manifest 取件）
+      - name: 探针资产取件 probe simulator 引擎与样本取件（仅 shard0）
         if: matrix.shard == 0 && inputs.probe != 'none'
         continue-on-error: true
         run: |
@@ -137,8 +140,10 @@ jobs:
           path: |
             fangzhou/peter-android-vm/runtime/downloads
             fangzhou/peter-android-vm/state/avd
-          key: fangzhou-vm-cache-${{ hashFiles('peter-apk-tool.tar.gz') }}
-          restore-keys: fangzhou-vm-cache-
+          key: fangzhou-vm-cache-v2-${{ github.run_id }}
+          restore-keys: |
+            fangzhou-vm-cache-v2-
+            fangzhou-vm-cache-
       - name: 引擎安装（官方来源下载+哈希校验）
         run: ./bin/peter-vm install
       - name: 虚拟机大内存专项（8G/10G/ROM，真内存不再靠分层等效）
