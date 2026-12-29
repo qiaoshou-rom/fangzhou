@@ -8,10 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "fangzhou=直跑首帧矩阵 / vm-kvm=虚拟机大内存专项"
+        description: "fangzhou=直跑首帧矩阵 / vm-kvm=虚拟机大内存专项 / rom-kvm=ROM大内存专项(需secret ROM_DOWNLOAD_URL)"
         type: choice
-        options: [fangzhou, vm-kvm]
+        options: [fangzhou, vm-kvm, rom-kvm]
         default: fangzhou
+      rom_sha256:
+        description: "rom-kvm: ROM包 sha256 (填了必验, 空则只记录实际值)"
+        type: string
+        default: ""
+      rom_evidence:
+        description: "rom-kvm: summary=只回verdict摘要(默认,公开仓防泄露) / evidence=另传截图logcat artifact 7天"
+        type: choice
+        options: [summary, evidence]
+        default: summary
       memory_mb:
         # 与探针支持档对齐；8192 已云 PASS（boot10s/guest7.77GiB），
         # 门禁 avail>=10240MB、RSS 峰 <9728MB；10240=10G 探针档，
@@ -23,16 +32,67 @@ on:
         options: ["4096", "6144", "8192", "10240"]
         default: "8192"
       probe:
-        description: "fangzhou 模式附加探针（矩阵后跑，失败不掩盖矩阵结果）"
+        description: "fangzhou 模式附加探针（矩阵后跑；任一探针失败末尾汇总门置红，不掩盖矩阵结果）"
         type: choice
-        options: [none, mupdf, fdroid, all]
+        options: [none, mupdf, fdroid, notes, all]
         default: none
 
 permissions:
   contents: read
 
+# 同参数重复 dispatch 排队不并跑 (防 cache/artifact 互踩); 不取消在跑的
+# 长任务 (vm/rom 烧到一半被新 dispatch 杀掉最亏), 只排队。
+concurrency:
+  group: fangzhou-ci-${{ inputs.mode }}-${{ inputs.probe }}-${{ inputs.memory_mb }}
+  cancel-in-progress: false
+
 jobs:
+  # 输入组合门 (2026-12-29 审计): dispatch 表单五输入恒全显, 与 mode
+  # 无关的输入旧版被静默忽略——mode=vm-kvm+probe=all 绿了却没跑探针、
+  # mode=fangzhou+memory_mb=10240 绿了却没测 10G, 都是假绿。无关输入
+  # 非默认值一律在此快败点名 (不 checkout 不烧 install), 三 job needs
+  # 本门: 本门红则全跳过、workflow 红。rom_sha256 是自由字符串, 只经
+  # env 传入不拼进脚本, 且不回显其值。
+  validate-inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODE: ${{ inputs.mode }}
+      PROBE: ${{ inputs.probe }}
+      MEMORY_MB: ${{ inputs.memory_mb }}
+      ROM_EVIDENCE: ${{ inputs.rom_evidence }}
+      ROM_SHA256: ${{ inputs.rom_sha256 }}
+    steps:
+      - name: 输入组合校验（无关输入非默认即红，防静默忽略假绿）
+        run: |
+          fail=0
+          bad() { echo "::error::$1"; fail=1; }
+          case "$MODE" in fangzhou|vm-kvm|rom-kvm) ;; *) bad "mode 非法: $MODE";; esac
+          case "$PROBE" in none|mupdf|fdroid|notes|all) ;; *) bad "probe 非法: $PROBE";; esac
+          case "$MEMORY_MB" in 4096|6144|8192|10240) ;; *) bad "memory_mb 非法: $MEMORY_MB";; esac
+          case "$ROM_EVIDENCE" in summary|evidence) ;; *) bad "rom_evidence 非法: $ROM_EVIDENCE";; esac
+          if [ "$MODE" = fangzhou ]; then
+            [ "$MEMORY_MB" = 8192 ] || bad "mode=fangzhou 不用 memory_mb (现 $MEMORY_MB), 测大内存改 mode=vm-kvm/rom-kvm, 否则设回默认 8192"
+            [ -z "$ROM_SHA256" ] || bad "mode=fangzhou 不用 rom_sha256, 清空或改 mode=rom-kvm"
+            [ "$ROM_EVIDENCE" = summary ] || bad "mode=fangzhou 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
+          fi
+          if [ "$MODE" = vm-kvm ]; then
+            [ "$PROBE" = none ] || bad "mode=vm-kvm 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
+            [ -z "$ROM_SHA256" ] || bad "mode=vm-kvm 不用 rom_sha256, 清空或改 mode=rom-kvm"
+            [ "$ROM_EVIDENCE" = summary ] || bad "mode=vm-kvm 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
+          fi
+          if [ "$MODE" = rom-kvm ]; then
+            [ "$PROBE" = none ] || bad "mode=rom-kvm 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
+            if [ -n "$ROM_SHA256" ]; then
+              case "$ROM_SHA256" in *[!0-9a-f]*) bad "rom_sha256 须 64 位小写 hex";; esac
+              [ "${#ROM_SHA256}" -eq 64 ] || bad "rom_sha256 须 64 位小写 hex"
+            fi
+          fi
+          [ "$fail" -eq 0 ] && echo "inputs ok mode=$MODE probe=$PROBE memory_mb=$MEMORY_MB rom_evidence=$ROM_EVIDENCE rom_sha256=$([ -n "$ROM_SHA256" ] && echo set || echo empty)"
+          exit "$fail"
+
   fangzhou:
+    needs: validate-inputs
     if: inputs.mode == 'fangzhou'
     runs-on: ubuntu-latest   # 公开仓 4vCPU/16GB；私有仓 2vCPU/8GB
     timeout-minutes: 120     # 单 job 上限 360，主动收紧防挂死烧额度
@@ -48,17 +108,77 @@ jobs:
         working-directory: fangzhou/peter-android-vm
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: 解包方舟（仓内 tar 解压多一层 peter-android-vm/）
+        timeout-minutes: 5
         working-directory: .
         run: |
           mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
           ls fangzhou/peter-android-vm/bin | head
-      - name: 系统依赖（bwrap/Xvfb/软件渲染）
+      - name: 系统依赖（bwrap/Xvfb/软件渲染；gcc/python3-yaml 供离线回归 C 探针与 YAML 项）
+        timeout-minutes: 15
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils zstd
+          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc python3-yaml
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "::warning::userns 放行失败, bwrap 隔离可能降级/矩阵将响亮失败"
+      # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
+      # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
+      # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
+      # 现登记 56 项 (run_item 实数, 2026-12-29 审计纠 workflow 旧称
+      # 53): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
+      # 且 >=56 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
+      # 脚本自身只保证 PASS+FAIL=登记数, 删登记照样全 PASS)。
+      - name: 离线自测门（仅 shard0，全量 regression >=56 项）
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          bash bin/regression-selftest.sh | tee /tmp/fangzhou-regression.log
+          PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)$/\1/p' /tmp/fangzhou-regression.log)
+          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 56 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=56)"; exit 1; }
+          echo "regression 门 PASS: $PASS_N 项全过"
+      # C 探针门 (2026-12-29): berberis/mesa 源码随云包入仓
+      # (runtime/translator-spike/probe/{berberis-probe.c,mesa-egl-probe.c,
+      # selftest-probes.sh}), 本步现编现测不依赖包内二进制。selftest 自带
+      # stub bridge/假 EGL: mesa 探针 dlopen+自备类型, 零 EGL/GLES 头文件、
+      # 零真 EGL 环境依赖 (libegl1/libgles2 是矩阵渲染用, 非本门依赖);
+      # berberis 需 jni.h, selftest 固定 -I runtime/java/include, 而云包
+      # 不带 runtime/java、本门又在 install 前, 故缺头时 apt 装 JDK21
+      # (与 config java_major=21/本地 Corretto21 同代, apt lists 由上方
+      # 系统依赖步已 update) 只拷 jni.h+jni_md.h 两头文件补位 (拷贝非
+      # symlink: 后续 install tar 解 Corretto 进 runtime/java, symlink
+      # 会写穿到 /usr/lib/jvm)。包内若已带头文件则跳过 apt。plain 步无
+      # continue-on-error: 缺文件/编译挂/自测挂直接置红并挡 shard0 后续
+      # 步, 与上方 regression 离线门同语义, 不等末尾探针汇总门。
+      - name: C 探针编译+自测门（仅 shard0，berberis/mesa 现编现测 fail-closed）
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          PROBE=runtime/translator-spike/probe
+          for f in berberis-probe.c mesa-egl-probe.c selftest-probes.sh; do
+            [ -f "$PROBE/$f" ] || { echo "::error::C 探针文件缺失 $PROBE/$f (云包未带齐, 不许跳过假绿)"; exit 1; }
+          done
+          if [ ! -f runtime/java/include/jni.h ] || [ ! -f runtime/java/include/linux/jni_md.h ]; then
+            sudo apt-get install -y openjdk-21-jdk-headless
+            JDK_INC=""
+            for d in /usr/lib/jvm/java-21-openjdk-*/include; do
+              [ -f "$d/jni.h" ] && [ -f "$d/linux/jni_md.h" ] && JDK_INC="$d" && break
+            done
+            [ -n "$JDK_INC" ] || { echo "::error::apt JDK21 头文件未找到 (/usr/lib/jvm/java-21-openjdk-*/include)"; exit 1; }
+            mkdir -p runtime/java/include/linux
+            cp "$JDK_INC/jni.h" runtime/java/include/jni.h
+            cp "$JDK_INC/linux/jni_md.h" runtime/java/include/linux/jni_md.h
+            echo "jni.h 补位: $JDK_INC -> runtime/java/include"
+          fi
+          bash "$PROBE/selftest-probes.sh" | tee /tmp/fangzhou-c-probe-selftest.log
+          # 汇总行守卫: 缺行/0 项/有 fail 一律红; 17 为 2026-12-29 基线项数,
+          # 只许增不许减 (减项须同步改此下限并说明, 防删测假绿)
+          PASS_N=$(sed -n 's/^selftest: \([0-9][0-9]*\) pass, 0 fail$/\1/p' /tmp/fangzhou-c-probe-selftest.log)
+          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 17 ] || { echo "::error::C 探针 selftest 汇总异常 (pass='${PASS_N:-缺失}', 须 >=17 且 0 fail)"; exit 1; }
+          echo "C 探针门 PASS: selftest $PASS_N 项全过"
       - name: 恢复转换/引擎缓存（滚动 key 不绑 tar 哈希，restore 取最近同片）
         uses: actions/cache@v4
         with:
@@ -77,25 +197,32 @@ jobs:
           restore-keys: |
             fangzhou-cache-v2-shard${{ matrix.shard }}-
             fangzhou-cache-v2-
-            fangzhou-cache-
       - name: 云上直连适配（无 egress 代理/CA 刷新）
         run: |
           unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
           echo "PETER_EGRESS_REFRESH_FAST=1" >> "$GITHUB_ENV"
           free -m; nproc
       - name: 引擎安装（官方来源下载+哈希校验，见 README/SELECTION）
+        timeout-minutes: 30
         run: ./bin/peter-vm install
       - name: apksim 引擎安装（包内不带 rootfs, 官方 ghcr 固定 digest 逐层校验; cache 命中跳过）
         # 2026-12-28 云首跑教训: 缺这步矩阵 8 样本瞬间 fail 还报 Success
+        timeout-minutes: 30
         run: python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check
       - name: 方舟首帧矩阵（16GB 真内存，门禁可放宽但保留防自伤）
         # 样本不入仓：--manifest 读 config/samples-batch2.json，
         # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
         # 样本（F-Droid 官方源）并验 sha256，cache 命中零下载。
-        run: python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass | tee /tmp/fangzhou-matrix.log
+          grep -Eq 'summary: [0-9]+/[1-9][0-9]* pass' /tmp/fangzhou-matrix.log || { echo "::error::矩阵 summary 缺失或本片 0 样本 (空片不许假绿)"; exit 1; }
       - name: 探针资产取件 probe simulator 引擎与样本取件（仅 shard0）
-        if: matrix.shard == 0 && inputs.probe != 'none'
+        id: probe_fetch
+        if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
+        timeout-minutes: 25
         run: |
           python3 bin/install-simulator-engine.py
           python3 bin/install-bridge.py && python3 bin/install-bridge.py --check
@@ -109,32 +236,100 @@ jobs:
           fi
           ls runtime/android-sdk/build-tools/35.0.0/d8
       - name: MuPDF 开 PDF 探针（仅 shard0，预加载 syslib 路线验证）
+        id: probe_mupdf
         if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
         continue-on-error: true
-        run: bash bin/mupdf-sim-open-probe.sh || true
+        timeout-minutes: 20
+        run: bash bin/mupdf-sim-open-probe.sh
       - name: F-Droid 安装闭环探针（仅 shard0，session 回调原文捕获）
+        id: probe_fdroid
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
-        run: bash bin/fdroid-closure-probe.sh --app "Fossify Calendar" || true
+        timeout-minutes: 25
+        run: bash bin/fdroid-closure-probe.sh --app "Fossify Calendar"
       - name: PackageInstaller 回调探针（仅 shard0，F-Droid 卡 Preparing 定性）
+        id: probe_pkgprobe
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
-        run: bash bin/pkgprobe-probe.sh || true
+        timeout-minutes: 15
+        run: bash bin/pkgprobe-probe.sh
+      - name: Notes 文本 pick 探针（仅 shard0，SAF pick 真打开上屏；sha 已钉探针内 fail-closed 验）
+        id: probe_notes
+        if: matrix.shard == 0 && (inputs.probe == 'notes' || inputs.probe == 'all')
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          mkdir -p artifacts/external/batch2
+          if [ ! -f artifacts/external/batch2/notes-1.7.0.apk ]; then
+            curl -fL --retry 3 -o /tmp/notes-1.7.0.apk https://f-droid.org/repo/org.fossify.notes_13.apk
+            mv /tmp/notes-1.7.0.apk artifacts/external/batch2/notes-1.7.0.apk
+          fi
+          bash bin/notes-pick-probe.sh --run --deadline-sec 600
+      # 汇总门 (2026-12-29 审计加固): 旧版只查 outcome=failure, 应跑
+      # 探针被 skipped/cancelled/空 outcome (条件写错、步被跳过) 照样
+      # 绿。现按 probe 值定应跑集 (与各探针步 if 条件同口径: fetch
+      # 供 mupdf/fdroid/all, notes 走 apksim 不取件), 应跑步 outcome
+      # 须恰 success, 非应跑步 failure/cancelled 亦红。
+      - name: 探针汇总门（应跑探针须全 success，矩阵结果不受影响）
+        if: matrix.shard == 0 && inputs.probe != 'none'
+        env:
+          PROBE: ${{ inputs.probe }}
+          FETCH_OUTCOME: ${{ steps.probe_fetch.outcome }}
+          MUPDF_OUTCOME: ${{ steps.probe_mupdf.outcome }}
+          FDROID_OUTCOME: ${{ steps.probe_fdroid.outcome }}
+          PKGPROBE_OUTCOME: ${{ steps.probe_pkgprobe.outcome }}
+          NOTES_OUTCOME: ${{ steps.probe_notes.outcome }}
+        run: |
+          case "$PROBE" in
+            mupdf)   EXPECTED="fetch mupdf";;
+            fdroid)  EXPECTED="fetch fdroid pkgprobe";;
+            notes)   EXPECTED="notes";;
+            all)     EXPECTED="fetch mupdf fdroid pkgprobe notes";;
+            *) echo "::error::probe 非法: $PROBE"; exit 1;;
+          esac
+          fail=0
+          for kv in "fetch=$FETCH_OUTCOME" "mupdf=$MUPDF_OUTCOME" "fdroid=$FDROID_OUTCOME" "pkgprobe=$PKGPROBE_OUTCOME" "notes=$NOTES_OUTCOME"; do
+            name="${kv%%=*}"; outcome="${kv#*=}"
+            case " $EXPECTED " in
+              *" $name "*)
+                [ "$outcome" = success ] || { echo "::error::应跑探针步未成功 $kv (probe=$PROBE, 结论看上方日志与 artifact)"; fail=1; };;
+              *)
+                case "$outcome" in failure|cancelled) echo "::error::非应跑探针步异常 $kv (probe=$PROBE)"; fail=1;; esac;;
+            esac
+          done
+          [ "$fail" -eq 0 ] && echo "探针汇总门 PASS probe=$PROBE expected=[$EXPECTED] 全 success"
+          exit "$fail"
       - name: 失败快速定位（死因分布进 job summary，本地不用翻全量日志）
         if: always()
+        timeout-minutes: 5
         run: |
-          python3 bin/fail-diagnose.py --batch logs/ >> "$GITHUB_STEP_SUMMARY" || true
+          python3 bin/fail-diagnose.py --batch logs/ >> "$GITHUB_STEP_SUMMARY" || echo "::warning::fail-diagnose 失败, 死因分布缺失, 看 artifact 原始日志" >> "$GITHUB_STEP_SUMMARY"
       - name: 回传截图与日志
         if: always()
         uses: actions/upload-artifact@v4
+        timeout-minutes: 10
         with:
           name: fangzhou-evidence-shard${{ matrix.shard }}
+          # 只回证据: artifacts/external 是下载的样本 APK (大且公开仓人人可下),
+          # 镜像/keystore 同理排除, 防大文件与密钥形态文件进 artifact
           path: |
             fangzhou/peter-android-vm/artifacts/
             fangzhou/peter-android-vm/logs/
+            !fangzhou/peter-android-vm/artifacts/external/**
+            !fangzhou/peter-android-vm/**/*.apk
+            !fangzhou/peter-android-vm/**/*.img
+            !fangzhou/peter-android-vm/**/*.qcow2
+            !fangzhou/peter-android-vm/**/*.keystore
+            !fangzhou/peter-android-vm/**/*.jks
+          # 无证据不许绿 (2026-12-29 审计): 旧 warn 时全步绿但
+          # artifact 空也报 Success, 证据闭环断了没人知道; 绿路径
+          # 必有 logs/artifacts 证据 (矩阵 JSON/探针 log/verdict
+          # log), 早败路径本已红, 此步再红只是点名无证据。
+          if-no-files-found: error
           retention-days: 14
 
   vm-kvm:
+    needs: validate-inputs
     if: inputs.mode == 'vm-kvm'
     runs-on: ubuntu-latest
     timeout-minutes: 75   # 云#13 TCG 挂53min: KVM后正常分钟级, 75封顶
@@ -143,13 +338,17 @@ jobs:
         working-directory: fangzhou/peter-android-vm
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: 解包方舟
+        timeout-minutes: 5
         working-directory: .
         run: mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
       - name: KVM 权限（runner 有 /dev/kvm，需 udev 放行；嵌套虚拟化非官方支持，实测为准）
         run: |
-          ls -l /dev/kvm || echo "no /dev/kvm: 回退 TCG"
+          ls -l /dev/kvm || true
           sudo chmod 666 /dev/kvm || true
+          if [ ! -w /dev/kvm ]; then echo "::error::/dev/kvm 不可写, vm-kvm 拒绝 TCG 空烧 (云#13 TCG 53min 教训)"; exit 1; fi
           egrep -c '(vmx|svm)' /proc/cpuinfo || true
           free -m
       - uses: actions/cache@v4
@@ -160,8 +359,8 @@ jobs:
           key: fangzhou-vm-cache-v2-${{ github.run_id }}
           restore-keys: |
             fangzhou-vm-cache-v2-
-            fangzhou-vm-cache-
       - name: 引擎安装（官方来源下载+哈希校验）
+        timeout-minutes: 30
         run: ./bin/peter-vm install
       - name: 虚拟机大内存专项（8192已PASS/10240探针，真内存门禁MEM+2048/RSS<MEM+1536/900s，探针内判据）
         # 8192: 门禁10240/RSS<9728；10240: 门禁12288/RSS<11776（云16GB适配）
@@ -176,9 +375,124 @@ jobs:
       - name: 回传截图与日志
         if: always()
         uses: actions/upload-artifact@v4
+        timeout-minutes: 10
         with:
           name: fangzhou-vm-evidence
+          # 只回证据: artifacts/external 是下载的样本 APK (大且公开仓人人可下),
+          # 镜像/keystore 同理排除, 防大文件与密钥形态文件进 artifact
           path: |
             fangzhou/peter-android-vm/artifacts/
             fangzhou/peter-android-vm/logs/
+            !fangzhou/peter-android-vm/artifacts/external/**
+            !fangzhou/peter-android-vm/**/*.apk
+            !fangzhou/peter-android-vm/**/*.img
+            !fangzhou/peter-android-vm/**/*.qcow2
+            !fangzhou/peter-android-vm/**/*.keystore
+            !fangzhou/peter-android-vm/**/*.jks
+          # 无证据不许绿 (2026-12-29 审计): 旧 warn 时全步绿但
+          # artifact 空也报 Success, 证据闭环断了没人知道; 绿路径
+          # 必有 logs/artifacts 证据 (矩阵 JSON/探针 log/verdict
+          # log), 早败路径本已红, 此步再红只是点名无证据。
+          if-no-files-found: error
           retention-days: 14
+
+  rom-kvm:
+    # ROM/andvm 专项 (2026-12-29 离线备好, 包未到未真跑, 见 ROM-ANDVM.md)
+    # ROM 本体永不入仓/不进 cache/不进 artifact: 走 secret URL 下载到
+    # RUNNER_TEMP, stage 后删原件; 公开仓 summary/artifact 人人可见,
+    # 证据回传默认只 verdict 摘要, 截图/logcat 须 rom_evidence=evidence 明示。
+    needs: validate-inputs
+    if: inputs.mode == 'rom-kvm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90   # 下载30+install/stage+run最坏约49min, 90封顶
+    defaults:
+      run:
+        working-directory: fangzhou/peter-android-vm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 解包方舟
+        timeout-minutes: 5
+        working-directory: .
+        run: mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
+      - name: 下载 ROM (secret URL, 不入仓) 并验 sha256
+        timeout-minutes: 30
+        env:
+          ROM_DOWNLOAD_URL: ${{ secrets.ROM_DOWNLOAD_URL }}
+          ROM_SHA256_EXPECTED: ${{ inputs.rom_sha256 }}
+        run: |
+          if [ -n "$ROM_SHA256_EXPECTED" ]; then
+            case "$ROM_SHA256_EXPECTED" in *[!0-9a-f]*) echo "rom_sha256 须 64 位小写 hex" >&2; exit 1;; esac
+            [ "${#ROM_SHA256_EXPECTED}" -eq 64 ] || { echo "rom_sha256 须 64 位小写 hex" >&2; exit 1; }
+          fi
+          if [ -z "$ROM_DOWNLOAD_URL" ]; then
+            echo "缺 secret ROM_DOWNLOAD_URL: ROM 包先放私有下载源, URL 存仓 secret, 不贴进 workflow 输入/日志" >&2
+            exit 1
+          fi
+          df -h .; free -m
+          curl -fL --retry 3 -o "$RUNNER_TEMP/rom.pkg" "$ROM_DOWNLOAD_URL"
+          ls -lh "$RUNNER_TEMP/rom.pkg"
+          ACTUAL=$(sha256sum "$RUNNER_TEMP/rom.pkg" | cut -d' ' -f1)
+          echo "rom_sha256_actual=$ACTUAL"
+          if [ -n "$ROM_SHA256_EXPECTED" ] && [ "$ACTUAL" != "$ROM_SHA256_EXPECTED" ]; then
+            echo "ROM sha256 不匹配, 停" >&2; exit 1
+          fi
+      - name: ROM 分类 (不能直跑的包在此快败, 不烧 install/boot)
+        timeout-minutes: 10
+        run: |
+          ./bin/rom-probe.sh --selftest
+          ./bin/rom-probe.sh --inspect "$RUNNER_TEMP/rom.pkg" | tee "$RUNNER_TEMP/rom-inspect.txt"
+      - name: KVM 权限
+        run: |
+          ls -l /dev/kvm || true
+          sudo chmod 666 /dev/kvm || true
+          if [ ! -w /dev/kvm ]; then echo "::error::/dev/kvm 不可写, rom-kvm 在 install 前快败, 不 TCG 空烧"; exit 1; fi
+          free -m
+      - uses: actions/cache@v4
+        with:
+          # 只缓存官方 SDK 下载; ROM/staged 镜像/AVD userdata 绝不进 cache
+          path: fangzhou/peter-android-vm/runtime/downloads
+          key: fangzhou-vm-cache-v2-${{ github.run_id }}
+          restore-keys: |
+            fangzhou-vm-cache-v2-
+      - name: 引擎安装 (官方来源下载+哈希校验)
+        timeout-minutes: 30
+        run: ./bin/peter-vm install
+      - name: stage ROM 镜像并删原件
+        timeout-minutes: 20
+        run: |
+          ./bin/rom-probe.sh --stage "$RUNNER_TEMP/rom.pkg"
+          rm -f "$RUNNER_TEMP/rom.pkg"
+          df -h .
+      - name: ROM 大内存全链 (默认8192先验8G需求, 内存相关失败才升10240)
+        timeout-minutes: 55
+        run: |
+          runtime/android-sdk/emulator/emulator -accel-check || true
+          free -m
+          stdbuf -oL -eL ./bin/rom-probe.sh --run "${{ inputs.memory_mb }}"
+      - name: verdict 摘要进 job summary (不含 fingerprint/ROM 本体)
+        if: always()
+        timeout-minutes: 5
+        run: |
+          for f in logs/rom-*.json; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
+          if grep -h '^verdict=' logs/rom-*.log >> "$GITHUB_STEP_SUMMARY"; then
+            echo "rom verdict 已进 summary"
+          else
+            echo "::error::无 rom verdict 行, run 未产出结论 (不许空 summary 假绿)"; exit 1
+          fi
+      - name: 回传截图与日志 (仅明示 evidence 时, 公开仓人人可下)
+        if: always() && inputs.rom_evidence == 'evidence'
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: fangzhou-rom-evidence
+          path: |
+            fangzhou/peter-android-vm/artifacts/rom-*.png
+            fangzhou/peter-android-vm/logs/rom-*
+          # 无证据不许绿 (2026-12-29 审计): 旧 warn 时全步绿但
+          # artifact 空也报 Success, 证据闭环断了没人知道; 绿路径
+          # 必有 logs/artifacts 证据 (矩阵 JSON/探针 log/verdict
+          # log), 早败路径本已红, 此步再红只是点名无证据。
+          if-no-files-found: error
+          retention-days: 7
