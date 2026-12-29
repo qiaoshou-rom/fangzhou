@@ -119,8 +119,8 @@ jobs:
       - name: 系统依赖（bwrap/Xvfb/软件渲染；gcc/python3-yaml 供离线回归 C 探针与 YAML 项）
         timeout-minutes: 15
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc python3-yaml
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc python3-yaml
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "::warning::userns 放行失败, bwrap 隔离可能降级/矩阵将响亮失败"
       # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
@@ -135,7 +135,8 @@ jobs:
         timeout-minutes: 10
         run: |
           set -o pipefail
-          bash bin/regression-selftest.sh | tee /tmp/fangzhou-regression.log
+          mkdir -p logs && bash bin/regression-selftest.sh > logs/regression.log 2>&1; rc=$?; grep -E '^(FAIL|REGRESSION)' logs/regression.log | tail -n 30; [ "$rc" -eq 0 ] || { tail -n 50 logs/regression.log; exit "$rc"; }
+          cp logs/regression.log /tmp/fangzhou-regression.log
           PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)$/\1/p' /tmp/fangzhou-regression.log)
           [ -n "$PASS_N" ] && [ "$PASS_N" -ge 57 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=57)"; exit 1; }
           echo "regression 门 PASS: $PASS_N 项全过"
@@ -173,7 +174,8 @@ jobs:
             cp "$JDK_INC/linux/jni_md.h" runtime/java/include/linux/jni_md.h
             echo "jni.h 补位: $JDK_INC -> runtime/java/include"
           fi
-          bash "$PROBE/selftest-probes.sh" | tee /tmp/fangzhou-c-probe-selftest.log
+          mkdir -p logs && bash "$PROBE/selftest-probes.sh" > logs/c-probe.log 2>&1; rc=$?; tail -n 20 logs/c-probe.log; [ "$rc" -eq 0 ] || exit "$rc"
+          cp logs/c-probe.log /tmp/fangzhou-c-probe-selftest.log
           # 汇总行守卫: 缺行/0 项/有 fail 一律红; 17 为 2026-12-29 基线项数,
           # 只许增不许减 (减项须同步改此下限并说明, 防删测假绿)
           PASS_N=$(sed -n 's/^selftest: \([0-9][0-9]*\) pass, 0 fail$/\1/p' /tmp/fangzhou-c-probe-selftest.log)
@@ -204,11 +206,13 @@ jobs:
           free -m; nproc
       - name: 引擎安装（官方来源下载+哈希校验，见 README/SELECTION）
         timeout-minutes: 30
-        run: ./bin/peter-vm install
+        run: |
+          mkdir -p logs; ./bin/peter-vm install > logs/install.log 2>&1; rc=$?; tail -n 30 logs/install.log; exit "$rc"
       - name: apksim 引擎安装（包内不带 rootfs, 官方 ghcr 固定 digest 逐层校验; cache 命中跳过）
         # 2026-12-28 云首跑教训: 缺这步矩阵 8 样本瞬间 fail 还报 Success
         timeout-minutes: 30
-        run: python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check
+        run: |
+          mkdir -p logs; { python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check; } > logs/install-apksim.log 2>&1; rc=$?; tail -n 30 logs/install-apksim.log; exit "$rc"
       - name: 方舟首帧矩阵（16GB 真内存，门禁可放宽但保留防自伤）
         # 样本不入仓：--manifest 读 config/samples-batch2.json，
         # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
@@ -216,7 +220,7 @@ jobs:
         timeout-minutes: 60
         run: |
           set -o pipefail
-          python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass | tee /tmp/fangzhou-matrix.log
+          mkdir -p logs && python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass > logs/matrix.log 2>&1; rc=$?; grep -E '^(summary:|.*(PASS|FAIL|pass|fail))' logs/matrix.log | tail -n 40; cp logs/matrix.log /tmp/fangzhou-matrix.log; [ "$rc" -eq 0 ] || { tail -n 50 logs/matrix.log; exit "$rc"; }
           grep -Eq 'summary: [0-9]+/[1-9][0-9]* pass' /tmp/fangzhou-matrix.log || { echo "::error::矩阵 summary 缺失或本片 0 样本 (空片不许假绿)"; exit 1; }
       - name: 探针资产取件 probe simulator 引擎与样本取件（仅 shard0）
         id: probe_fetch
@@ -309,11 +313,25 @@ jobs:
           done
           [ "$fail" -eq 0 ] && echo "探针汇总门 PASS probe=$PROBE expected=[$EXPECTED] 全 success"
           exit "$fail"
-      - name: 失败快速定位（死因分布进 job summary，本地不用翻全量日志）
+      - name: 失败快速定位（摘要索引进 job summary，浏览器不用翻全量日志）
         if: always()
         timeout-minutes: 5
         run: |
-          python3 bin/fail-diagnose.py --batch logs/ >> "$GITHUB_STEP_SUMMARY" || echo "::warning::fail-diagnose 失败, 死因分布缺失, 看 artifact 原始日志" >> "$GITHUB_STEP_SUMMARY"
+          python3 bin/fail-diagnose.py --batch logs/ > logs/fail-diagnose.txt 2>&1 || true
+          cat logs/fail-diagnose.txt >> "$GITHUB_STEP_SUMMARY"
+          python3 bin/cloud-log-digest.py logs artifacts --out-dir logs >> "$GITHUB_STEP_SUMMARY" || echo "::warning::cloud-log-digest 失败, 看全量 artifact" >> "$GITHUB_STEP_SUMMARY"
+      - name: 回传小摘要（先下这个定位，再按索引取全量证据）
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: fangzhou-digest-shard${{ matrix.shard }}
+          path: |
+            fangzhou/peter-android-vm/logs/cloud-digest.md
+            fangzhou/peter-android-vm/logs/cloud-digest.json
+            fangzhou/peter-android-vm/logs/fail-diagnose.txt
+          if-no-files-found: warn
+          retention-days: 14
       - name: 回传截图与日志
         if: always()
         uses: actions/upload-artifact@v4
