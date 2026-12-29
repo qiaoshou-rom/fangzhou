@@ -126,18 +126,18 @@ jobs:
       # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
       # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
       # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
-      # 现登记 56 项 (run_item 实数, 2026-12-29 审计纠 workflow 旧称
+      # 现登记 57 项 (run_item 实数, 2026-12-29 审计纠 workflow 旧称
       # 53): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
-      # 且 >=56 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
+      # 且 >=57 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
       # 脚本自身只保证 PASS+FAIL=登记数, 删登记照样全 PASS)。
-      - name: 离线自测门（仅 shard0，全量 regression >=56 项）
+      - name: 离线自测门（仅 shard0，全量 regression >=57 项）
         if: matrix.shard == 0
         timeout-minutes: 10
         run: |
           set -o pipefail
           bash bin/regression-selftest.sh | tee /tmp/fangzhou-regression.log
           PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)$/\1/p' /tmp/fangzhou-regression.log)
-          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 56 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=56)"; exit 1; }
+          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 57 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=57)"; exit 1; }
           echo "regression 门 PASS: $PASS_N 项全过"
       # C 探针门 (2026-12-29): berberis/mesa 源码随云包入仓
       # (runtime/translator-spike/probe/{berberis-probe.c,mesa-egl-probe.c,
