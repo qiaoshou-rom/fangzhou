@@ -224,17 +224,27 @@ jobs:
         continue-on-error: true
         timeout-minutes: 25
         run: |
-          python3 bin/install-simulator-engine.py
-          python3 bin/install-bridge.py && python3 bin/install-bridge.py --check
-          python3 bin/fetch-probe-assets.py --only all
-          python3 bin/fetch-probe-assets.py --check
+          # 子步解耦 (云#28): 旧版 set -e 串行, 首步 simulator
+          # 下载挂则 bridge/样本/build-tools35 全不备, pkgprobe
+          # 连带用 34 的 d8 构建 NPE, 两步同红掩盖根因。现各
+          # 子步都试、失败记账末尾统一红 (汇总门语义不变),
+          # 能备齐的资产先备齐供各探针独立分流。
+          fail=0
+          python3 bin/install-simulator-engine.py || fail=1
+          { python3 bin/install-bridge.py && python3 bin/install-bridge.py --check; } || fail=1
+          { python3 bin/fetch-probe-assets.py --only all && python3 bin/fetch-probe-assets.py --check; } || fail=1
           # pkgprobe 重建 probeapp 需 build-tools 35: install 只装 config 的 34,
           # 且 34 的 d8 对 KeystoreProbe 匿名类 NPE (2026-12-28 本地模拟云工具链实锤)
           if [ ! -x runtime/android-sdk/build-tools/35.0.0/d8 ]; then
             export JAVA_HOME="$PWD/runtime/java"
-            yes | runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0"
+            # 有限 30 行 y 代替 yes|: GH 默认 bash -eo pipefail,
+            # 许可证已在 install 步接受时 sdkmanager 不读 stdin,
+            # yes 填满 pipe 后 SIGPIPE rc141 误红整步 (云#28 隐患);
+            # 30 行远小于 pipe buffer, 生产者先写完正常退出。
+            runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0" <<< "$(printf 'y\n%.0s' {1..30})" || fail=1
           fi
-          ls runtime/android-sdk/build-tools/35.0.0/d8
+          ls runtime/android-sdk/build-tools/35.0.0/d8 || fail=1
+          [ "$fail" -eq 0 ] || { echo "::error::探针资产取件有子步失败 (见上各子步输出), 其余资产已尽量备齐"; exit 1; }
       - name: MuPDF 开 PDF 探针（仅 shard0，预加载 syslib 路线验证）
         id: probe_mupdf
         if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
