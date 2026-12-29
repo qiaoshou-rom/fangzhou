@@ -134,12 +134,29 @@ jobs:
         if: matrix.shard == 0
         timeout-minutes: 10
         run: |
-          set -o pipefail
-          mkdir -p logs; set +e; bash bin/regression-selftest.sh > logs/regression.log 2>&1; rc=$?; set -e; grep -E '^(FAIL|REGRESSION)' logs/regression.log | tail -n 30 || true; echo "regression rc=$rc"; [ "$rc" -eq 0 ] || { tail -n 50 logs/regression.log; exit "$rc"; }
-          cp logs/regression.log /tmp/fangzhou-regression.log
-          PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)[[:space:]]*$/\1/p' /tmp/fangzhou-regression.log | tail -n 1)
-          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 57 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=57)"; exit 1; }
-          echo "regression 门 PASS: $PASS_N 项全过"
+          # 云#33/#34: summary 见 REGRESSION PASS 但本步 exit1, FAIL 行
+          # 只在步骤日志里浏览器读不到。现 rc/PASS_N/FAIL 行/尾部全写
+          # job summary 明示; 提取改 awk 双数核等 (不靠 sed 反向引用),
+          # 显式 if 退出 (不靠 &&/|| 链在 GH bash -eo pipefail 下语义)。
+          # 本地模拟 (stub regression 五场景) 已入 regression 的
+          # syntax:yaml-workflow 项, 改本块须同步过该模拟。
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          bash bin/regression-selftest.sh > logs/regression.log 2>&1
+          rc=$?
+          set -e
+          grep -E '^(FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
+          echo "regression rc=$rc"
+          PASS_N=$(awk '/^REGRESSION PASS \([0-9]+\/[0-9]+\)[[:space:]]*$/{s=$3; gsub(/[()]/,"",s); split(s,a,"/"); if(a[1]==a[2]) n=a[1]} END{if(n!="") print n}' logs/regression.log)
+          echo "regression PASS_N=${PASS_N:-缺失} threshold=57"
+          if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 57 ]; then
+            echo "::error::regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57 (FAIL 行与尾部见 job summary)"
+            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57"; echo '```'; grep -E '^(FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
+            tail -n 80 logs/regression.log
+            if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
+          fi
+          echo "regression 门 PASS: $PASS_N 项全过" | tee -a "$SUMMARY"
       # C 探针门 (2026-12-29): berberis/mesa 源码随云包入仓
       # (runtime/translator-spike/probe/{berberis-probe.c,mesa-egl-probe.c,
       # selftest-probes.sh}), 本步现编现测不依赖包内二进制。selftest 自带
@@ -174,13 +191,25 @@ jobs:
             cp "$JDK_INC/linux/jni_md.h" runtime/java/include/linux/jni_md.h
             echo "jni.h 补位: $JDK_INC -> runtime/java/include"
           fi
-          mkdir -p logs && bash "$PROBE/selftest-probes.sh" > logs/c-probe.log 2>&1; rc=$?; tail -n 20 logs/c-probe.log; [ "$rc" -eq 0 ] || exit "$rc"
-          cp logs/c-probe.log /tmp/fangzhou-c-probe-selftest.log
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          bash "$PROBE/selftest-probes.sh" > logs/c-probe.log 2>&1
+          rc=$?
+          set -e
+          tail -n 20 logs/c-probe.log
+          echo "c-probe rc=$rc"
           # 汇总行守卫: 缺行/0 项/有 fail 一律红; 17 为 2026-12-29 基线项数,
-          # 只许增不许减 (减项须同步改此下限并说明, 防删测假绿)
-          PASS_N=$(sed -n 's/^selftest: \([0-9][0-9]*\) pass, 0 fail$/\1/p' /tmp/fangzhou-c-probe-selftest.log)
-          [ -n "$PASS_N" ] && [ "$PASS_N" -ge 17 ] || { echo "::error::C 探针 selftest 汇总异常 (pass='${PASS_N:-缺失}', 须 >=17 且 0 fail)"; exit 1; }
-          echo "C 探针门 PASS: selftest $PASS_N 项全过"
+          # 只许增不许减 (减项须同步改此下限并说明, 防删测假绿)。
+          # 与 regression 门同口径: rc/PASS_N 明示, 红时尾部进 summary。
+          PASS_N=$(awk '/^selftest: [0-9]+ pass, 0 fail$/{n=$2} END{if(n!="") print n}' logs/c-probe.log)
+          echo "c-probe PASS_N=${PASS_N:-缺失} threshold=17"
+          if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 17 ]; then
+            echo "::error::C 探针门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=17 (尾部见 job summary)"
+            { echo "## C 探针门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=17"; echo '```'; tail -n 80 logs/c-probe.log; echo '```'; } >> "$SUMMARY"
+            if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
+          fi
+          echo "C 探针门 PASS: selftest $PASS_N 项全过" | tee -a "$SUMMARY"
       - name: 恢复转换/引擎缓存（滚动 key 不绑 tar 哈希，restore 取最近同片）
         uses: actions/cache@v4
         with:
@@ -207,12 +236,12 @@ jobs:
       - name: 引擎安装（官方来源下载+哈希校验，见 README/SELECTION）
         timeout-minutes: 30
         run: |
-          mkdir -p logs; ./bin/peter-vm install > logs/install.log 2>&1; rc=$?; tail -n 30 logs/install.log; exit "$rc"
+          mkdir -p logs; set +e; ./bin/peter-vm install > logs/install.log 2>&1; rc=$?; set -e; tail -n 30 logs/install.log; echo "install rc=$rc"; exit "$rc"
       - name: apksim 引擎安装（包内不带 rootfs, 官方 ghcr 固定 digest 逐层校验; cache 命中跳过）
         # 2026-12-28 云首跑教训: 缺这步矩阵 8 样本瞬间 fail 还报 Success
         timeout-minutes: 30
         run: |
-          mkdir -p logs; { python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check; } > logs/install-apksim.log 2>&1; rc=$?; tail -n 30 logs/install-apksim.log; exit "$rc"
+          mkdir -p logs; set +e; { python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check; } > logs/install-apksim.log 2>&1; rc=$?; set -e; tail -n 30 logs/install-apksim.log; echo "install-apksim rc=$rc"; exit "$rc"
       - name: 方舟首帧矩阵（16GB 真内存，门禁可放宽但保留防自伤）
         # 样本不入仓：--manifest 读 config/samples-batch2.json，
         # 按 FANGZHOU_SHARD/SHARDS 大小均衡分片，--fetch 只下本片
@@ -220,7 +249,7 @@ jobs:
         timeout-minutes: 60
         run: |
           set -o pipefail
-          mkdir -p logs && python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass > logs/matrix.log 2>&1; rc=$?; grep -E '^(summary:|.*(PASS|FAIL|pass|fail))' logs/matrix.log | tail -n 40; cp logs/matrix.log /tmp/fangzhou-matrix.log; [ "$rc" -eq 0 ] || { tail -n 50 logs/matrix.log; exit "$rc"; }
+          mkdir -p logs; set +e; python3 bin/apksim-matrix.py --min-avail 800 --manifest config/samples-batch2.json --fetch --fail-on-zero-pass > logs/matrix.log 2>&1; rc=$?; set -e; grep -E '^(summary:|.*(PASS|FAIL|pass|fail))' logs/matrix.log | tail -n 40 || true; cp logs/matrix.log /tmp/fangzhou-matrix.log; echo "matrix rc=$rc"; if [ "$rc" -ne 0 ]; then tail -n 50 logs/matrix.log; exit "$rc"; fi
           grep -Eq 'summary: [0-9]+/[1-9][0-9]* pass' /tmp/fangzhou-matrix.log || { echo "::error::矩阵 summary 缺失或本片 0 样本 (空片不许假绿)"; exit 1; }
       - name: 探针资产取件 probe simulator 引擎与样本取件（仅 shard0）
         id: probe_fetch
