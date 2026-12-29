@@ -135,9 +135,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -o pipefail
-          mkdir -p logs && bash bin/regression-selftest.sh > logs/regression.log 2>&1; rc=$?; grep -E '^(FAIL|REGRESSION)' logs/regression.log | tail -n 30; [ "$rc" -eq 0 ] || { tail -n 50 logs/regression.log; exit "$rc"; }
+          mkdir -p logs; set +e; bash bin/regression-selftest.sh > logs/regression.log 2>&1; rc=$?; set -e; grep -E '^(FAIL|REGRESSION)' logs/regression.log | tail -n 30 || true; echo "regression rc=$rc"; [ "$rc" -eq 0 ] || { tail -n 50 logs/regression.log; exit "$rc"; }
           cp logs/regression.log /tmp/fangzhou-regression.log
-          PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)$/\1/p' /tmp/fangzhou-regression.log)
+          PASS_N=$(sed -n 's/^REGRESSION PASS (\([0-9][0-9]*\)\/\1)[[:space:]]*$/\1/p' /tmp/fangzhou-regression.log | tail -n 1)
           [ -n "$PASS_N" ] && [ "$PASS_N" -ge 57 ] || { echo "::error::regression 汇总异常 (pass='${PASS_N:-缺失}', 须 REGRESSION PASS (N/N) 且 N>=57)"; exit 1; }
           echo "regression 门 PASS: $PASS_N 项全过"
       # C 探针门 (2026-12-29): berberis/mesa 源码随云包入仓
