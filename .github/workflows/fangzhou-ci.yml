@@ -138,7 +138,7 @@ jobs:
           # 只在步骤日志里浏览器读不到。现 rc/PASS_N/FAIL 行/尾部全写
           # job summary 明示; 提取改 awk 双数核等 (不靠 sed 反向引用),
           # 显式 if 退出 (不靠 &&/|| 链在 GH bash -eo pipefail 下语义)。
-          # 本地模拟 (stub regression 六场景) 已入 regression 的
+          # 本地模拟 (stub regression 八场景) 已入 regression 的
           # syntax:yaml-workflow 项, 改本块须同步过该模拟。
           mkdir -p logs
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -146,13 +146,13 @@ jobs:
           bash bin/regression-selftest.sh > logs/regression.log 2>&1
           rc=$?
           set -e
-          grep -E '^(FAIL|    \| FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
+          grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
           echo "regression rc=$rc"
           PASS_N=$(awk '/^REGRESSION PASS \([0-9]+\/[0-9]+\)[[:space:]]*$/{s=$3; gsub(/[()]/,"",s); split(s,a,"/"); if(a[1]==a[2]) n=a[1]} END{if(n!="") print n}' logs/regression.log)
           echo "regression PASS_N=${PASS_N:-缺失} threshold=57"
           if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 57 ]; then
             echo "::error::regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57 (FAIL 行与尾部见 job summary)"
-            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57"; echo '```'; grep -E '^(FAIL|    \| FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
+            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57"; echo '```'; grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
             tail -n 80 logs/regression.log
             if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
           fi
