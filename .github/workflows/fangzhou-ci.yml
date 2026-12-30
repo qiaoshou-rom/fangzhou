@@ -313,7 +313,32 @@ jobs:
         if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
         continue-on-error: true
         timeout-minutes: 20
-        run: bash bin/mupdf-sim-open-probe.sh
+        run: |
+          # 云#43: 裸跑死因不进 summary, 只能靠猜 (同云#42 notes
+          # 病)。现 tee 落日志, 失败 verdict/死因行+尾部进 job
+          # summary; --deadline-sec 1050 留 150s 给 cleanup/summary,
+          # 防 GH timeout 杀掉后 summary 块不执行继续盲。判绿双
+          # 条件: rc=0 且末行 verdict JSON 恰 PASS-mupdf-bind
+          # (重试首冲 PARTIAL+末冲 PASS 合法, 只认末行)。
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          bash bin/mupdf-sim-open-probe.sh --deadline-sec 1050 2>&1 | tee logs/mupdf-probe.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "mupdf-probe rc=$rc"
+          LAST=$(grep -E '^\{"verdict":' logs/mupdf-probe.log | tail -n 1 || true)
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::MuPDF 探针失败 rc=$rc (verdict/死因行见 job summary 与 logs/mupdf-probe.log)"
+            { echo "## MuPDF 探针失败 rc=$rc"; echo '```'; grep -E '^(\{"verdict":|verdict=(inconclusive|pass-but|FAIL-deadline)|DEADLINE-EXCEEDED|avail_mb=|gate:|=== mupdf-sim-open|build-evidence|trace-file=|hostPath=|start_rc=|step=.*skipped|no screenshot|WARN tee_rc=|.*(fail-closed|不启动|错峰退出|已有重型|fetch-assets 失败|install-engine 失败))' logs/mupdf-probe.log | tail -n 30 | cut -c1-300 || true; echo "--- tail -40 ---"; tail -n 40 logs/mupdf-probe.log | cut -c1-300; echo '```'; } >> "$SUMMARY"
+            exit "$rc"
+          fi
+          if ! printf '%s' "$LAST" | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("verdict")=="PASS-mupdf-bind" else 1)' 2>/dev/null; then
+            echo "::error::MuPDF 探针 rc=0 但末行 verdict 非 PASS-mupdf-bind, 不假绿"
+            { echo "## MuPDF 探针失败: rc=0 无 PASS-mupdf-bind 末行 verdict"; echo '```'; grep -E '^(\{"verdict":|verdict=)' logs/mupdf-probe.log | tail -n 5 | cut -c1-300 || true; echo '```'; } >> "$SUMMARY"
+            exit 1
+          fi
+          echo "MuPDF 探针 PASS: $LAST" | cut -c1-300 | tee -a "$SUMMARY"
       - name: F-Droid 安装闭环探针（仅 shard0，session 回调原文捕获）
         id: probe_fdroid
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
