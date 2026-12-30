@@ -262,10 +262,32 @@ jobs:
           # 连带用 34 的 d8 构建 NPE, 两步同红掩盖根因。现各
           # 子步都试、失败记账末尾统一红 (汇总门语义不变),
           # 能备齐的资产先备齐供各探针独立分流。
-          fail=0
-          python3 bin/install-simulator-engine.py || fail=1
-          { python3 bin/install-bridge.py && python3 bin/install-bridge.py --check; } || fail=1
-          { python3 bin/fetch-probe-assets.py --only all && python3 bin/fetch-probe-assets.py --check; } || fail=1
+          # 子步点名 (云#42): 旧版只记 fail=1, summary 只见
+          # fetch/mupdf/fdroid 同红, 哪个子步挂、死因行全在
+          # 步骤日志里浏览器读不到。现每子步落 logs/fetch-*.log,
+          # rc 逐个回显, 失败子步名单+日志尾部进 job summary。
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          failed=""
+          run_sub() {
+            name="$1"; shift
+            echo "== fetch 子步 $name: $*"
+            set +e
+            "$@" > "logs/fetch-$name.log" 2>&1
+            rc=$?
+            set -e
+            tail -n 20 "logs/fetch-$name.log" || true
+            echo "fetch 子步 $name rc=$rc"
+            echo "- fetch 子步 $name rc=$rc" >> "$SUMMARY"
+            if [ "$rc" -ne 0 ]; then
+              failed="$failed $name(rc=$rc)"
+              { echo "### fetch 子步失败 $name rc=$rc (尾部, 全量 logs/fetch-$name.log)"; echo '```'; tail -n 40 "logs/fetch-$name.log"; echo '```'; } >> "$SUMMARY"
+            fi
+          }
+          echo "## probe fetch 子步结果" >> "$SUMMARY"
+          run_sub simulator python3 bin/install-simulator-engine.py
+          run_sub bridge bash -c 'python3 bin/install-bridge.py && python3 bin/install-bridge.py --check'
+          run_sub fetch-assets bash -c 'python3 bin/fetch-probe-assets.py --only all && python3 bin/fetch-probe-assets.py --check'
           # pkgprobe 重建 probeapp 需 build-tools 35: install 只装 config 的 34,
           # 且 34 的 d8 对 KeystoreProbe 匿名类 NPE (2026-12-28 本地模拟云工具链实锤)
           if [ ! -x runtime/android-sdk/build-tools/35.0.0/d8 ]; then
@@ -274,10 +296,18 @@ jobs:
             # 许可证已在 install 步接受时 sdkmanager 不读 stdin,
             # yes 填满 pipe 后 SIGPIPE rc141 误红整步 (云#28 隐患);
             # 30 行远小于 pipe buffer, 生产者先写完正常退出。
-            runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0" <<< "$(printf 'y\n%.0s' {1..30})" || fail=1
+            run_sub build-tools35 bash -c 'runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0" <<< "$(printf "y\n%.0s" {1..30})"'
+          else
+            echo "fetch 子步 build-tools35 rc=0 (d8 已在位, 跳过 sdkmanager)"
+            echo "- fetch 子步 build-tools35 rc=0 (d8 已在位)" >> "$SUMMARY"
           fi
-          ls runtime/android-sdk/build-tools/35.0.0/d8 || fail=1
-          [ "$fail" -eq 0 ] || { echo "::error::探针资产取件有子步失败 (见上各子步输出), 其余资产已尽量备齐"; exit 1; }
+          run_sub build-tools35-d8 ls runtime/android-sdk/build-tools/35.0.0/d8
+          if [ -n "$failed" ]; then
+            echo "::error::探针资产取件失败子步:$failed (死因尾部见 job summary, 全量 logs/fetch-*.log), 其余资产已尽量备齐"
+            echo "## probe fetch 失败子步:$failed" >> "$SUMMARY"
+            exit 1
+          fi
+          echo "probe fetch 全子步 PASS" | tee -a "$SUMMARY"
       - name: MuPDF 开 PDF 探针（仅 shard0，预加载 syslib 路线验证）
         id: probe_mupdf
         if: matrix.shard == 0 && (inputs.probe == 'mupdf' || inputs.probe == 'all')
@@ -302,12 +332,67 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         run: |
-          mkdir -p artifacts/external/batch2
-          if [ ! -f artifacts/external/batch2/notes-1.7.0.apk ]; then
-            curl -fL --retry 3 -o /tmp/notes-1.7.0.apk https://f-droid.org/repo/org.fossify.notes_13.apk
-            mv /tmp/notes-1.7.0.apk artifacts/external/batch2/notes-1.7.0.apk
+          # 云#42 教训: 旧版只查文件存在, cache 恢复的旧/坏包
+          # 永不重下且每轮 cache 再存回 perpetuate, 探针 prep
+          # sha FAIL 死因只在步骤日志、summary 无从定位。现钉值
+          # 从探针单源提取先验缓存包, 不符点名重下, 下载件验
+          # sha 后才落位 (坏包不进 cache); 探针输出落 logs 并
+          # 在失败时把 verdict/prep 死因行写进 job summary。
+          mkdir -p artifacts/external/batch2 logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          APK=artifacts/external/batch2/notes-1.7.0.apk
+          PIN=$(sed -n 's/^NOTES_SHA256_PIN="\([0-9a-f]\{64\}\)"$/\1/p' bin/notes-pick-probe.sh)
+          if [ "${#PIN}" -ne 64 ]; then
+            echo "::error::notes sha 钉值提取失败 (探针 NOTES_SHA256_PIN 形态漂移), 不猜测不假绿"
+            echo "## notes 探针失败: sha 钉值提取失败" >> "$SUMMARY"
+            exit 1
           fi
-          bash bin/notes-pick-probe.sh --run --deadline-sec 600
+          ACTUAL=""
+          if [ -f "$APK" ]; then
+            ACTUAL=$(sha256sum -- "$APK" | cut -d' ' -f1)
+          fi
+          if [ "$ACTUAL" = "$PIN" ]; then
+            echo "notes apk cache 命中且 sha256=pinned-match"
+          else
+            if [ -n "$ACTUAL" ]; then
+              echo "::warning::notes apk 缓存包 sha256 不符 actual=$ACTUAL pin=$PIN, 弃缓存重下 (旧版存在即用会每轮同死)"
+              rm -f -- "$APK"
+            else
+              echo "notes apk 缺失, 下载 F-Droid 官方包"
+            fi
+            set +e
+            curl -fL --retry 3 -o /tmp/notes-1.7.0.apk https://f-droid.org/repo/org.fossify.notes_13.apk
+            crc=$?
+            set -e
+            if [ "$crc" -ne 0 ]; then
+              echo "::error::notes apk 下载失败 curl rc=$crc"
+              echo "## notes 探针失败: apk 下载失败 curl rc=$crc" >> "$SUMMARY"
+              exit "$crc"
+            fi
+            ACTUAL=$(sha256sum -- /tmp/notes-1.7.0.apk | cut -d' ' -f1)
+            if [ "$ACTUAL" != "$PIN" ]; then
+              echo "::error::notes apk 下载件 sha256 与钉值不符 actual=$ACTUAL pin=$PIN, 不落位不进 cache"
+              echo "## notes 探针失败: 下载件 sha256 不符 actual=$ACTUAL" >> "$SUMMARY"
+              exit 1
+            fi
+            mv /tmp/notes-1.7.0.apk "$APK"
+            echo "notes apk 下载且 sha256=pinned-match"
+          fi
+          set +e
+          bash bin/notes-pick-probe.sh --run --deadline-sec 600 2>&1 | tee logs/notes-pick.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "notes-pick rc=$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::notes 探针失败 rc=$rc (死因行见 job summary 与 logs/notes-pick.log)"
+            { echo "## notes 探针失败 rc=$rc"; echo '```'; grep -E '^(verdict=|evidence |interact_rc=|avail_mb=|gate:|DEADLINE-|prep |apk copy|sample txt|no screenshot|no interact log)' logs/notes-pick.log | tail -n 30 || true; echo "--- tail -40 ---"; tail -n 40 logs/notes-pick.log; echo '```'; } >> "$SUMMARY"
+            exit "$rc"
+          fi
+          if ! grep -E '^verdict=PASS' logs/notes-pick.log | tail -n 1 | tee -a "$SUMMARY"; then
+            echo "::error::notes 探针 rc=0 但无 verdict=PASS 行, 不假绿"
+            echo "## notes 探针失败: rc=0 无 verdict=PASS 行" >> "$SUMMARY"
+            exit 1
+          fi
       # 汇总门 (2026-12-29 审计加固): 旧版只查 outcome=failure, 应跑
       # 探针被 skipped/cancelled/空 outcome (条件写错、步被跳过) 照样
       # 绿。现按 probe 值定应跑集 (与各探针步 if 条件同口径: fetch
