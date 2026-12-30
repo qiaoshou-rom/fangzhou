@@ -116,11 +116,14 @@ jobs:
         run: |
           mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
           ls fangzhou/peter-android-vm/bin | head
-      - name: 系统依赖（bwrap/Xvfb/软件渲染；gcc/python3-yaml 供离线回归 C 探针与 YAML 项）
+      - name: 系统依赖（bwrap/Xvfb/软件渲染；gcc/g++/python3-yaml 供离线回归 C/C++ 探针与 YAML 项）
         timeout-minutes: 15
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc python3-yaml
+          # g++ 须显式装: sigaction-shim selftest 的 C++ 异常穿透
+          # harness 现编 throwstub/throwprog, 只装 gcc 时靠 runner
+          # 镜像预装 g++ 是隐含前提, 镜像一变云#46 式编译红。
+          sudo apt-get install -y -qq bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc g++ python3-yaml
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "::warning::userns 放行失败, bwrap 隔离可能降级/矩阵将响亮失败"
       # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
