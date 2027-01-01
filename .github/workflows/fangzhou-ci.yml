@@ -513,6 +513,9 @@ jobs:
   # 断层只认 g2-aggregate job 的 peer-ab compare 输出, 未达
   # 判据 (pass 差>=2, 或 pass 同且配对首帧中位>=2 倍快且
   # rss/wall 不劣 1.25 倍、配对>=2、截图真文件核验) 不称第一。
+  # 脱敏口径 (2027-01-01): 公开仓 summary/step 日志只报完整性
+  # (分片/runs 数/stamp/rc/artifact 名), 两臂成绩与 compare
+  # 全文只进 artifact 回本地判读, 不 cat/tee/tail 到日志。
   g2-bare:
     needs: validate-inputs
     if: inputs.mode == 'g2-bare'
@@ -611,9 +614,8 @@ jobs:
           python3 bin/g2-bare-exec.py run --fetch --shard "${{ matrix.shard }}" --shards 4 --stamp "$G2_STAMP" --out-dir logs > "logs/g2-run-shard${{ matrix.shard }}.log" 2>&1
           rc=$?
           set -e
-          tail -n 30 "logs/g2-run-shard${{ matrix.shard }}.log" || true
-          echo "g2-bare shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP"
-          { echo "## G2 shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP"; echo '```'; grep -E '^run(:| seq)' "logs/g2-run-shard${{ matrix.shard }}.log" | tail -n 20 || true; echo '```'; } >> "$SUMMARY"
+          echo "g2-bare shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP artifact=g2-bare-shard${{ matrix.shard }}"
+          { echo "## G2 shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP"; echo "artifact=g2-bare-shard${{ matrix.shard }}"; } >> "$SUMMARY"
           if [ "$rc" -ne 0 ]; then
             echo "::error::G2 shard${{ matrix.shard }} 失败 rc=$rc (125=门禁等待超时整批中止不记 fail; 证据见 artifact g2-bare-shard${{ matrix.shard }})"
             exit "$rc"
@@ -631,6 +633,7 @@ jobs:
           print(f"g2 evidence {path} runs={len(doc.get('runs', []))} ok={ok}")
           sys.exit(0 if ok else 1)
           PYEOF
+          echo "G2 shard${{ matrix.shard }} evidence runs=12/12 ok artifact=g2-bare-shard${{ matrix.shard }}" >> "$SUMMARY"
       - name: 回传 G2 分片证据（g2-runs json + 截图 + 日志，aggregate 按此汇总）
         if: always()
         uses: actions/upload-artifact@v4
@@ -722,8 +725,17 @@ jobs:
         timeout-minutes: 10
         run: |
           mkdir -p logs/g2-aggregate
-          set -o pipefail
-          python3 bin/g2-bare-exec.py aggregate "logs/g2-runs-$G2_STAMP-shard0of4.json" "logs/g2-runs-$G2_STAMP-shard1of4.json" "logs/g2-runs-$G2_STAMP-shard2of4.json" "logs/g2-runs-$G2_STAMP-shard3of4.json" --out-dir logs/g2-aggregate --stamp "$G2_STAMP" 2>&1 | tee logs/g2-aggregate/aggregate.log
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          python3 bin/g2-bare-exec.py aggregate "logs/g2-runs-$G2_STAMP-shard0of4.json" "logs/g2-runs-$G2_STAMP-shard1of4.json" "logs/g2-runs-$G2_STAMP-shard2of4.json" "logs/g2-runs-$G2_STAMP-shard3of4.json" --out-dir logs/g2-aggregate --stamp "$G2_STAMP" > logs/g2-aggregate/aggregate.log 2>&1
+          rc=$?
+          set -e
+          echo "g2-aggregate rc=$rc stamp=$G2_STAMP shards=4 runs=48 artifact=g2-bare-aggregate"
+          { echo "## G2 aggregate rc=$rc stamp=$G2_STAMP"; echo "shards=4 runs=48 artifact=g2-bare-aggregate"; } >> "$SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::G2 aggregate 失败 rc=$rc (日志见 artifact g2-bare-aggregate)"
+            exit "$rc"
+          fi
       - name: peer-ab compare 主判据（未达判据不称第一）
         timeout-minutes: 10
         run: |
@@ -732,8 +744,8 @@ jobs:
           python3 bin/peer-ab.py logs/g2-aggregate/peer-fangzhou-g2.json logs/g2-aggregate/peer-apksim-bare-g2.json --manifest config/samples-batch2.json > logs/g2-aggregate/peer-compare.txt 2>&1
           rc=$?
           set -e
-          cat logs/g2-aggregate/peer-compare.txt
-          { echo "## G2 peer-ab compare (同集8件 ABBA 冷1热2 48runs, stamp=$G2_STAMP)"; echo '```'; cat logs/g2-aggregate/aggregate.log; cat logs/g2-aggregate/peer-compare.txt; echo '```'; echo "判据: 断层/第一只认 compare tier_gap (pass 差>=2, 或 pass 同且配对首帧中位>=2 倍快且 rss/wall 不劣 1.25 倍、配对>=2、截图真文件核验); 未达不称第一。"; } >> "$SUMMARY"
+          echo "g2 compare rc=$rc stamp=$G2_STAMP artifact=g2-bare-aggregate"
+          { echo "## G2 aggregate compare_rc=$rc stamp=$G2_STAMP"; echo "shards=4 runs=48 aggregate=success artifact=g2-bare-aggregate"; echo "结论与明细只见 artifact 内文件, 未达判据不称第一。"; } >> "$SUMMARY"
           if [ "$rc" -ne 0 ]; then
             echo "::error::peer-ab compare inconclusive/失败 rc=$rc, 不出胜负结论"
             exit "$rc"
