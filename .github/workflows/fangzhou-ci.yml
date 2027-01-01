@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "fangzhou=直跑首帧矩阵 / g2-bare=G2裸臂同集ABBA(8件冷1热2共48runs) / vm-kvm=虚拟机大内存专项 / rom-kvm=ROM大内存专项(需secret ROM_DOWNLOAD_URL)"
+        description: "fangzhou=直跑首帧矩阵 / g2-bare=G2裸臂同集ABBA(8件冷1热2共48runs) / vm-kvm=虚拟机大内存专项 / rom-kvm=ROM大内存专项(需secret ROM_DOWNLOAD_URL) / peer-smoke=单样本冒烟(隔离目录, 证据进artifact)"
         type: choice
-        options: [fangzhou, g2-bare, vm-kvm, rom-kvm]
+        options: [fangzhou, g2-bare, vm-kvm, rom-kvm, peer-smoke]
         default: fangzhou
       rom_sha256:
         description: "rom-kvm: ROM包 sha256 (填了必验, 空则只记录实际值)"
@@ -67,7 +67,7 @@ jobs:
         run: |
           fail=0
           bad() { echo "::error::$1"; fail=1; }
-          case "$MODE" in fangzhou|g2-bare|vm-kvm|rom-kvm) ;; *) bad "mode 非法: $MODE";; esac
+          case "$MODE" in fangzhou|g2-bare|vm-kvm|rom-kvm|peer-smoke) ;; *) bad "mode 非法: $MODE";; esac
           case "$PROBE" in none|mupdf|fdroid|notes|all) ;; *) bad "probe 非法: $PROBE";; esac
           case "$MEMORY_MB" in 4096|6144|8192|10240) ;; *) bad "memory_mb 非法: $MEMORY_MB";; esac
           case "$ROM_EVIDENCE" in summary|evidence) ;; *) bad "rom_evidence 非法: $ROM_EVIDENCE";; esac
@@ -86,6 +86,12 @@ jobs:
             [ "$PROBE" = none ] || bad "mode=vm-kvm 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
             [ -z "$ROM_SHA256" ] || bad "mode=vm-kvm 不用 rom_sha256, 清空或改 mode=rom-kvm"
             [ "$ROM_EVIDENCE" = summary ] || bad "mode=vm-kvm 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
+          fi
+          if [ "$MODE" = peer-smoke ]; then
+            [ "$PROBE" = none ] || bad "mode=peer-smoke 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
+            [ "$MEMORY_MB" = 8192 ] || bad "mode=peer-smoke 不用 memory_mb (现 $MEMORY_MB), 设回默认 8192"
+            [ -z "$ROM_SHA256" ] || bad "mode=peer-smoke 不用 rom_sha256, 清空或改 mode=rom-kvm"
+            [ "$ROM_EVIDENCE" = summary ] || bad "mode=peer-smoke 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
           fi
           if [ "$MODE" = rom-kvm ]; then
             [ "$PROBE" = none ] || bad "mode=rom-kvm 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
@@ -1029,5 +1035,310 @@ jobs:
           # artifact 空也报 Success, 证据闭环断了没人知道; 绿路径
           # 必有 logs/artifacts 证据 (矩阵 JSON/探针 log/verdict
           # log), 早败路径本已红, 此步再红只是点名无证据。
+          if-no-files-found: error
+          retention-days: 7
+
+  # 单样本冒烟 (2027-01-02): 隔离目录内原样跑上游 1.37.0 默认后端,
+  # notes 一件, 只验 start->hierarchy->screenshot->stop 链路通不通,
+  # 不产成绩、不判胜负。取件全钉版 sha 校验后预置缓存布局 (与本地
+  # spike 同口径, 首跑下载体验不计); summary 只报 verdict 类别,
+  # 明细/截图/hierarchy 只进 artifact (7 天)。失败分流见 verdict.json:
+  # provisioning-fail / bridge-fail / engine-fail / harness-fail /
+  # inconclusive, 任一非 bridge-pass 本 job 红, 不掩盖不重试凑绿。
+  peer-smoke:
+    needs: validate-inputs
+    if: inputs.mode == 'peer-smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SPIKE: /tmp/peer-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      SIM_URL: https://github.com/yschimke/android-simulator/releases/download/v1.37.0/android-simulator-1.37.0.tar.gz
+      SIM_SHA256: f18858ea6c9db30e22814925227c556feb44975d3cdddc915d0363c4ab3d75a2
+      SIM_BYTES: "416626026"
+      FORK_URL: https://github.com/yschimke/apksim/releases/download/linux-2026.12.30.2/apksim-fork-2026.12.30.2-linux-x64.tar.gz
+      FORK_SHA256: 9424a0bfc3c164f6484cb8b589475e4564a3456c997a168a84f17a844955839d
+      FORK_BYTES: "426815631"
+      ALL_URL: https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/17-robolectric-16653203-i7/android-all-instrumented-17-robolectric-16653203-i7.jar
+      ALL_SHA256: a0536dd688c5bd92c78f55c6f6e4e7565ada75534b196a62d9d3668485cdc4e9
+      ALL_SHA512: 4f3f5dfe017d905949e5c1c1efaf77e9207032d156178a390f8e9f5079a82165b10368fcabd0ffef8b8960a50d1acbd442da10b43fa0564b9cff469308ce4ace
+      ALL_BYTES: "248937044"
+      NOTES_URL: https://f-droid.org/repo/org.fossify.notes_13.apk
+      NOTES_SHA256: 5a56e0e39cc488e1f3b947d3801006d3b7450ec73c67f03195c64c5fd3b6bced
+      NOTES_BYTES: "9528948"
+      PLATFORM_URL: https://dl.google.com/android/repository/platform-36_r02.zip
+      ANDROID_JAR_SHA256: d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a
+      ANDROID_JAR_BYTES: "27768026"
+      HOST_JAR_SHA256: d7530bf65a1bb6c4257941e4ec0cf6595f750270a368f749c29dfe877523ae6d
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - name: 解包云包取配置钉值对账 (样本/资产清单与本 job 钉值须一致)
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$SPIKE"/{home,xdg-cache,xdg-state,xdg-data,tmp,downloads,evidence/logs,evidence/shots}
+          mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
+          python3 - <<'PYEOF'
+          import hashlib, json, os, re
+          cfg = "fangzhou/peter-android-vm/config"
+          man = open(f"{cfg}/samples-batch2.json", "rb").read()
+          samples = json.loads(man)["samples"]
+          notes = [s for s in samples if s["name"] == "notes"]
+          assert len(notes) == 1 and notes[0]["sha256"] == os.environ["NOTES_SHA256"], "notes 钉与清单不符"
+          pa = json.load(open(f"{cfg}/probe-assets.json"))["simulator"]
+          assert pa["tarball_url"] == os.environ["SIM_URL"], "simulator URL 与清单不符"
+          assert pa["platform36_url"] == os.environ["PLATFORM_URL"], "platform URL 与清单不符"
+          src = open("fangzhou/peter-android-vm/bin/install-apksim-engine.py").read()
+          m = re.search(r'^VERSION = "([^"]+)"', src, re.M)
+          out = {
+              "sample_manifest_sha256": hashlib.sha256(man).hexdigest(),
+              "fangzhou_apksim_pin": m.group(1) if m else None,
+              "config_crosscheck": "ok",
+          }
+          json.dump(out, open(os.path.join(os.environ["SPIKE"], "evidence/config-crosscheck.json"), "w"), indent=1)
+          print("config crosscheck ok", out)
+          PYEOF
+      - name: 环境记录与 JDK21 (runner 预装 Java/Chrome 原貌先记, 再装 21 对齐本地)
+        timeout-minutes: 15
+        run: |
+          {
+            echo "nproc=$(nproc)"; free -m; df -h /tmp . | tail -n +2
+            echo "pre-java: $(command -v java || echo none)"; java -version 2>&1 | head -2 || true
+            echo "chrome: $(command -v google-chrome || echo none)"; google-chrome --version 2>/dev/null || true
+            echo "CHROME_BIN=${CHROME_BIN:-}"; uname -a
+          } | tee "$SPIKE/evidence/logs/env.txt"
+          FREE_KB=$(df -Pk /tmp | awk 'NR==2{print $4}')
+          echo "tmp_free_kb=$FREE_KB"
+          [ "$FREE_KB" -ge 10485760 ] || { echo "::error::/tmp 可用不足 10GiB, 取件预置空间不够 (provisioning-fail)"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openjdk-21-jdk-headless
+          JDK21=""
+          for d in /usr/lib/jvm/java-21-openjdk-*/; do [ -x "${d}bin/java" ] && JDK21="${d%/}" && break; done
+          [ -n "$JDK21" ] || { echo "::error::JDK21 未找到 (/usr/lib/jvm/java-21-openjdk-*)"; exit 1; }
+          echo "JAVA21_HOME=$JDK21" >> "$GITHUB_ENV"
+          "$JDK21/bin/java" -version 2>&1 | head -2 | tee -a "$SPIKE/evidence/logs/env.txt"
+      - name: 取件五件并逐件验钉 (sha/字节不符即停, 不解包)
+        timeout-minutes: 20
+        run: |
+          fetch() {
+            name="$1"; url="$2"; sha="$3"; bytes="$4"; dest="$SPIKE/downloads/$5"
+            echo "== fetch $name"
+            curl -fL --retry 3 --connect-timeout 30 --proto '=https' --proto-redir '=https' \
+              -o "$dest.part" "$url" || { echo "::error::fetch $name 下载失败 (provisioning-fail)"; exit 1; }
+            mv "$dest.part" "$dest"
+            actual=$(sha256sum -- "$dest" | cut -d' ' -f1)
+            size=$(stat -c%s -- "$dest")
+            echo "$name bytes=$size sha256=$actual" | tee -a "$SPIKE/evidence/logs/fetch.txt"
+            if [ -n "$sha" ] && [ "$actual" != "$sha" ]; then
+              echo "::error::fetch $name sha256 与钉不符 actual=$actual pin=$sha (provisioning-fail, 不解包)"; exit 1
+            fi
+            if [ -n "$bytes" ] && [ "$size" != "$bytes" ]; then
+              echo "::error::fetch $name 字节数与钉不符 actual=$size pin=$bytes (provisioning-fail)"; exit 1
+            fi
+          }
+          fetch simulator "$SIM_URL" "$SIM_SHA256" "$SIM_BYTES" android-simulator-1.37.0.tar.gz
+          fetch fork "$FORK_URL" "$FORK_SHA256" "$FORK_BYTES" apksim-fork-2026.12.30.2-linux-x64.tar.gz
+          fetch android-all "$ALL_URL" "$ALL_SHA256" "$ALL_BYTES" android-all-instrumented-17-robolectric-16653203-i7.jar
+          fetch notes "$NOTES_URL" "$NOTES_SHA256" "$NOTES_BYTES" notes-1.7.0.apk
+          # platform zip 无 config 钉 (已知缺口): 只记录实际 sha, 内容以
+          # 解包后 android.jar 钉值 fail-closed 把关 (下一步)。
+          fetch platform36 "$PLATFORM_URL" "" "" platform-36_r02.zip
+          echo "$ALL_SHA512  $SPIKE/downloads/android-all-instrumented-17-robolectric-16653203-i7.jar" | sha512sum -c -
+      - name: 隔离解包与缓存预置 (布局预检后解包, 不执行下载件)
+        timeout-minutes: 10
+        run: |
+          python3 - <<'PYEOF'
+          import os, pathlib, tarfile, zipfile
+          spike = pathlib.Path(os.environ["SPIKE"])
+          def check_tar(path, top):
+              with tarfile.open(path, "r:gz") as tf:
+                  members = tf.getmembers()
+              names = [m.name for m in members]
+              for m in members:
+                  assert not m.isdev() and not m.isfifo(), f"特殊文件 {m.name}"
+                  if m.islnk():
+                      assert not m.linkname.startswith("/") and ".." not in pathlib.PurePosixPath(m.linkname).parts, f"硬链接逃逸 {m.name}"
+                  if m.issym():
+                      assert not m.linkname.startswith("/"), f"绝对符号链接 {m.name}"
+              assert names, f"{path} 空 tar"
+              for n in names:
+                  parts = pathlib.PurePosixPath(n).parts
+                  assert not n.startswith("/") and ".." not in parts, f"穿越条目 {n}"
+                  assert parts[0] == top, f"顶层不符 {n} 期望 {top}"
+              print(f"tar layout ok {path.name} entries={len(names)} top={top}")
+              return len(names)
+          dl = spike / "downloads"
+          check_tar(dl / "android-simulator-1.37.0.tar.gz", "android-simulator-1.37.0")
+          check_tar(dl / "apksim-fork-2026.12.30.2-linux-x64.tar.gz", "apksim-fork-2026.12.30.2-linux-x64")
+          with zipfile.ZipFile(dl / "platform-36_r02.zip") as zf:
+              names = zf.namelist()
+          assert names and all(n.startswith("android-36/") and ".." not in pathlib.PurePosixPath(n).parts for n in names), "platform zip 布局不符"
+          print(f"zip layout ok platform-36_r02.zip entries={len(names)}")
+          PYEOF
+          mkdir -p "$SPIKE/simulator-upstream-1.37.0"
+          tar -xzf "$SPIKE/downloads/android-simulator-1.37.0.tar.gz" -C "$SPIKE/simulator-upstream-1.37.0" --strip-components=1
+          [ -x "$SPIKE/simulator-upstream-1.37.0/bin/android-simulator" ] || { echo "::error::上游入口缺失或不可执行"; exit 1; }
+          HOST_JAR="$SPIKE/simulator-upstream-1.37.0/lib-simulator/simulator-host-1.37.0.jar"
+          [ -f "$HOST_JAR" ] || { echo "::error::host jar 缺失 $HOST_JAR"; exit 1; }
+          actual=$(sha256sum -- "$HOST_JAR" | cut -d' ' -f1)
+          echo "host-jar sha256=$actual" | tee -a "$SPIKE/evidence/logs/fetch.txt"
+          [ "$actual" = "$HOST_JAR_SHA256" ] || { echo "::error::host jar sha 与原版钉不符 actual=$actual (疑混树/换包, 停)"; exit 1; }
+          mkdir -p "$SPIKE/xdg-cache/composeai/simulator/aglose-apksim"
+          tar -xzf "$SPIKE/downloads/apksim-fork-2026.12.30.2-linux-x64.tar.gz" -C "$SPIKE/xdg-cache/composeai/simulator/aglose-apksim"
+          FORK_DIR="$SPIKE/xdg-cache/composeai/simulator/aglose-apksim/apksim-fork-2026.12.30.2-linux-x64"
+          [ -x "$FORK_DIR/apksim" ] || { echo "::error::fork launcher 缺失或不可执行 (不 chmod 伪造)"; exit 1; }
+          printf '%s\n' "$FORK_SHA256" > "$SPIKE/xdg-cache/composeai/simulator/aglose-apksim/.apksim-fork-2026.12.30.2-linux-x64.spike-a1-sha256"
+          ALL_JAR=android-all-instrumented-17-robolectric-16653203-i7.jar
+          mkdir -p "$SPIKE/home/.m2/repository/org/robolectric/android-all-instrumented/17-robolectric-16653203-i7" \
+                   "$SPIKE/xdg-cache/composeai/robolectric-deps"
+          cp "$SPIKE/downloads/$ALL_JAR" "$SPIKE/home/.m2/repository/org/robolectric/android-all-instrumented/17-robolectric-16653203-i7/$ALL_JAR"
+          cp "$SPIKE/downloads/$ALL_JAR" "$SPIKE/xdg-cache/composeai/robolectric-deps/$ALL_JAR"
+          printf '%s  %s\n' "$ALL_SHA512" "$ALL_JAR" > "$SPIKE/xdg-cache/composeai/robolectric-deps/$ALL_JAR.sha512"
+          printf '%s  %s\n' "$ALL_SHA512" "$ALL_JAR" > "$SPIKE/home/.m2/repository/org/robolectric/android-all-instrumented/17-robolectric-16653203-i7/$ALL_JAR.sha512"
+          for f in "$SPIKE/home/.m2/repository/org/robolectric/android-all-instrumented/17-robolectric-16653203-i7/$ALL_JAR" \
+                   "$SPIKE/xdg-cache/composeai/robolectric-deps/$ALL_JAR"; do
+            actual=$(sha256sum -- "$f" | cut -d' ' -f1)
+            [ "$actual" = "$ALL_SHA256" ] || { echo "::error::android-all 预置副本 sha 不符 $f"; exit 1; }
+          done
+          mkdir -p "$SPIKE/android-sdk/platforms"
+          python3 -c "import os,zipfile; zipfile.ZipFile(os.path.join(os.environ['SPIKE'],'downloads/platform-36_r02.zip')).extractall(os.path.join(os.environ['SPIKE'],'android-sdk/platforms'))"
+          ANDROID_JAR="$SPIKE/android-sdk/platforms/android-36/android.jar"
+          [ -f "$ANDROID_JAR" ] || { echo "::error::android.jar 解包后缺失"; exit 1; }
+          actual=$(sha256sum -- "$ANDROID_JAR" | cut -d' ' -f1); size=$(stat -c%s -- "$ANDROID_JAR")
+          echo "android.jar bytes=$size sha256=$actual" | tee -a "$SPIKE/evidence/logs/fetch.txt"
+          [ "$actual" = "$ANDROID_JAR_SHA256" ] && [ "$size" = "$ANDROID_JAR_BYTES" ] || { echo "::error::android.jar 与钉不符 actual=$actual/$size (platform 内容漂移, 停)"; exit 1; }
+          cp "$SPIKE/downloads/notes-1.7.0.apk" "$SPIKE/notes-1.7.0.apk"
+          echo "preseed done"; df -h /tmp | tail -1
+      - name: notes 单样本冒烟 start/hierarchy/screenshot/stop (隔离 env, 原样默认后端)
+        timeout-minutes: 12
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, pathlib, re, signal, subprocess, time
+          spike = pathlib.Path(os.environ["SPIKE"]); ev = spike / "evidence"
+          sim = str(spike / "simulator-upstream-1.37.0/bin/android-simulator")
+          sess = "peer-notes-smoke"
+          chrome = "/usr/bin/google-chrome" if os.path.exists("/usr/bin/google-chrome") else None
+          env = {"PATH": f"{os.environ['JAVA21_HOME']}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                 "JAVA_HOME": os.environ["JAVA21_HOME"],
+                 "ANDROID_HOME": str(spike / "android-sdk"),
+                 "HOME": str(spike / "home"), "XDG_CACHE_HOME": str(spike / "xdg-cache"),
+                 "XDG_STATE_HOME": str(spike / "xdg-state"), "XDG_DATA_HOME": str(spike / "xdg-data"),
+                 "TMPDIR": str(spike / "tmp"), "LANG": "C.UTF-8"}
+          if chrome:
+              env["COMPOSE_PREVIEW_CHROMIUM"] = chrome
+          # 无代理/DISPLAY/后端覆盖/JAVA_TOOL_OPTIONS: 原样默认后端, 与本地隔离口径一致
+          rec = {"session": sess, "env_keys": sorted(env), "chrome": chrome,
+                 "cmd": [sim, "start", "--session", sess, "--verbose", str(spike / "notes-1.7.0.apk")]}
+          def run_step(name, args, timeout):
+              t0 = time.time()
+              with open(ev / f"logs/{name}.log", "wb") as lf:
+                  try:
+                      r = subprocess.run([sim] + args, env=env, stdout=lf,
+                                         stderr=subprocess.STDOUT, timeout=timeout)
+                      rc = r.returncode
+                  except subprocess.TimeoutExpired:
+                      rc = "timeout"
+              rec[name] = {"rc": rc, "wall_s": round(time.time() - t0, 1)}
+              print(name, rec[name], flush=True)
+              return rc
+          run_step("help", ["--help"], 60)
+          # start 带 RSS 采样 (cmdline 含隔离路径或 session 名的进程 VmRSS 合计)
+          t0 = time.time(); peak = 0; killed = None
+          with open(ev / "logs/start.log", "wb") as lf:
+              p = subprocess.Popen(rec["cmd"], env=env, stdout=lf,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+              while p.poll() is None:
+                  total = 0
+                  for pid in os.listdir("/proc"):
+                      if not pid.isdigit():
+                          continue
+                      try:
+                          cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="ignore")
+                          if str(spike) in cmd or sess in cmd:
+                              for line in open(f"/proc/{pid}/status"):
+                                  if line.startswith("VmRSS:"):
+                                      total += int(line.split()[1])
+                      except Exception:
+                          pass
+                  peak = max(peak, round(total / 1024))
+                  if time.time() - t0 > 240:
+                      killed = "timeout240"; break
+                  time.sleep(1)
+              if killed and p.poll() is None:
+                  try: os.killpg(p.pid, signal.SIGTERM)
+                  except Exception: pass
+                  try: p.wait(timeout=20)
+                  except Exception:
+                      try: os.killpg(p.pid, signal.SIGKILL)
+                      except Exception: pass
+              rec["start"] = {"rc": p.wait(), "wall_s": round(time.time() - t0, 1),
+                              "rss_peak_mb": peak, "killed": killed}
+          print("start", rec["start"], flush=True)
+          shot = ev / "shots/apksim-notes-peer-smoke.png"
+          if rec["start"]["rc"] == 0 and not killed:
+              run_step("hierarchy", ["cmd", "--session", sess, "hierarchy", "--flat"], 90)
+              run_step("screenshot", ["cmd", "--session", sess, "screenshot", "--path", str(shot)], 90)
+              run_step("stop", ["stop", "--session", sess], 90)
+          start_log = (ev / "logs/start.log").read_text(errors="ignore")
+          hier = ev / "logs/hierarchy.log"
+          rec["hierarchy_bytes"] = hier.stat().st_size if hier.exists() else 0
+          rec["shot_bytes"] = shot.stat().st_size if shot.exists() else 0
+          rec["shot_png_sig"] = shot.exists() and shot.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+          m = re.search(r"first-frame\s+(\d+)\s*ms", start_log)
+          rec["first_frame_ms_raw"] = int(m.group(1)) if m else None
+          backend = [ln for ln in start_log.splitlines() if "backend" in ln.lower() or "aglose" in ln.lower()]
+          rec["backend_raw_lines"] = backend[:5]
+          if rec["start"]["rc"] == 0 and rec.get("hierarchy", {}).get("rc") == 0 \
+                  and rec.get("screenshot", {}).get("rc") == 0 \
+                  and rec["hierarchy_bytes"] > 0 and rec["shot_png_sig"] and rec["shot_bytes"] > 0:
+              verdict = "bridge-pass"
+          elif rec["start"]["rc"] != 0 and re.search(r"aglose-bridge|other_tcp|refused the client", start_log):
+              verdict = "bridge-fail"
+          elif killed and rec["first_frame_ms_raw"] is not None:
+              verdict = "inconclusive"
+          elif rec["start"]["rc"] != 0 or killed:
+              verdict = "engine-fail"
+          elif rec["start"]["rc"] == 0:
+              verdict = "harness-fail"
+          else:
+              verdict = "inconclusive"
+          rec["verdict"] = verdict
+          prov = {"tool": "simulator-upstream-1.37", "version_claimed": "1.37.0",
+                  "provisioning_deviation": "pinned assets preseeded into cache layout; first-run download experience NOT measured",
+                  "pins": {k: os.environ.get(k) for k in
+                           ("SIM_SHA256", "FORK_SHA256", "ALL_SHA256", "ALL_SHA512",
+                            "NOTES_SHA256", "ANDROID_JAR_SHA256", "HOST_JAR_SHA256")},
+                  "java21_home": os.environ["JAVA21_HOME"], "chrome": chrome,
+                  "isolation": str(spike), "record": rec}
+          cc = ev / "config-crosscheck.json"
+          if cc.exists():
+              prov.update(json.load(open(cc)))
+          json.dump(prov, open(ev / "provenance.json", "w"), indent=1)
+          json.dump({"verdict": verdict, "start_rc": rec["start"]["rc"],
+                     "hierarchy_rc": rec.get("hierarchy", {}).get("rc"),
+                     "screenshot_rc": rec.get("screenshot", {}).get("rc"),
+                     "stop_rc": rec.get("stop", {}).get("rc")},
+                    open(ev / "verdict.json", "w"), indent=1)
+          print("verdict", verdict, flush=True)
+          raise SystemExit(0 if verdict == "bridge-pass" else 1)
+          PYEOF
+      - name: verdict 摘要进 job summary (只报类别与 rc, 明细在 artifact)
+        if: always()
+        timeout-minutes: 5
+        run: |
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ -f "$SPIKE/evidence/verdict.json" ]; then
+            python3 -c "import json,os; v=json.load(open(os.path.join(os.environ['SPIKE'],'evidence/verdict.json'))); print('peer-smoke verdict=%s start_rc=%s hierarchy_rc=%s screenshot_rc=%s stop_rc=%s' % (v['verdict'], v['start_rc'], v['hierarchy_rc'], v['screenshot_rc'], v['stop_rc']))" | tee -a "$SUMMARY"
+          else
+            echo "peer-smoke verdict=provisioning-fail (冒烟步未产出 verdict, 死因见上方步骤与 artifact 日志)" | tee -a "$SUMMARY"
+          fi
+      - name: 回传冒烟证据 (日志/hierarchy/截图/provenance, 不含下载件与缓存)
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: peer-smoke-evidence
+          path: /tmp/peer-smoke-${{ github.run_id }}-${{ github.run_attempt }}/evidence/
           if-no-files-found: error
           retention-days: 7
