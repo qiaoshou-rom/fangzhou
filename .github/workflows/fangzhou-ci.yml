@@ -132,6 +132,96 @@ jobs:
           sudo apt-get install -y -qq bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc g++ python3-yaml
           # userns：Ubuntu 24.04 默认限制 unprivileged userns，bwrap 需要时放开
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "::warning::userns 放行失败, bwrap 隔离可能降级/矩阵将响亮失败"
+      # runner 环境探针 (2027-01-02 队列④): Chrome/Java/TCP loopback
+      # 三项云上从未取证 (WebView 引擎不进云包靠 runner Chrome? spike
+      # 对手 harness 依赖外部 Java21+ 与本地 TCP bridge)。仅 shard0、
+      # 信息性 continue-on-error: 测的是 runner 环境事实不是方舟代码
+      # 对错, 探针红只出 warning 不拖红整批; 首跑取证后再定是否升
+      # fail-closed。放在系统依赖后、regression/C 探针门前: C 探针门
+      # 可能 apt 装 JDK21, 须在此之前测 runner 预装 Java 原貌。
+      - name: runner 环境探针（Chrome/Java/TCP loopback，仅 shard0，信息性）
+        if: matrix.shard == 0
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          python3 - <<'PYEOF' | tee -a "$SUMMARY"
+          import os, shutil, socket, subprocess, tempfile, threading
+          print("## runner 环境探针（Chrome/Java/TCP）")
+          print("```")
+          for c in ("google-chrome", "google-chrome-stable", "chromium",
+                    "chromium-browser", "chrome", "headless_shell",
+                    "chrome-headless-shell"):
+              p = shutil.which(c)
+              if p:
+                  try:
+                      v = subprocess.run([p, "--version"], capture_output=True,
+                                         text=True, timeout=15).stdout.strip()
+                  except Exception as e:
+                      v = f"version 失败 {e}"
+                  print(f"chrome-candidate {c} -> {p} ({v})")
+          for p in ("/opt/google/chrome/chrome", "/usr/bin/chromium",
+                    "/snap/bin/chromium"):
+              if os.path.exists(p):
+                  print(f"chrome-path {p} exists")
+          print("chrome-candidates done（无 candidate/path 行=PATH 与常见路径均无）")
+          print("env CHROME_BIN/CHROME_PATH/COMPOSE_PREVIEW_CHROMIUM:",
+                os.environ.get("CHROME_BIN"), os.environ.get("CHROME_PATH"),
+                os.environ.get("COMPOSE_PREVIEW_CHROMIUM"))
+          print("JAVA_HOME:", os.environ.get("JAVA_HOME"))
+          try:
+              print("/usr/lib/jvm:", sorted(os.listdir("/usr/lib/jvm")))
+          except OSError as e:
+              print("/usr/lib/jvm: 无", e)
+          for c in ("java", "javac"):
+              p = shutil.which(c)
+              if not p:
+                  print(f"{c}: 无")
+                  continue
+              r = subprocess.run([p, "-version"], capture_output=True,
+                                 text=True, timeout=15)
+              print(f"{c} -> {p}:",
+                    (r.stderr or r.stdout).strip().splitlines()[:2])
+          try:
+              srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+              port = srv.getsockname()[1]
+              t = threading.Thread(
+                  target=lambda: srv.accept()[0].sendall(b"pong"), daemon=True)
+              t.start()
+              cli = socket.create_connection(("127.0.0.1", port), timeout=5)
+              print("tcp-loopback python:", cli.recv(4).decode())
+          except Exception as e:
+              print("tcp-loopback python: FAIL", e)
+          java_src = (
+              "import java.net.*; import java.io.*;"
+              "public class TcpProbe {"
+              " public static void main(String[] a) throws Exception {"
+              "  try (ServerSocket srv = new ServerSocket(0, 1,"
+              "       InetAddress.getByName(\"127.0.0.1\"))) {"
+              "   Thread t = new Thread(() -> {"
+              "     try (Socket s = srv.accept()) {"
+              "       s.getOutputStream().write(\"pong\".getBytes());"
+              "     } catch (Exception e) {} });"
+              "   t.setDaemon(true); t.start();"
+              "   try (Socket c = new Socket(\"127.0.0.1\", srv.getLocalPort())) {"
+              "     c.setSoTimeout(5000);"
+              "     System.out.println(\"tcp-loopback java: \""
+              "       + new String(c.getInputStream().readAllBytes()));"
+              "   } } } }")
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  with open(os.path.join(d, "TcpProbe.java"), "w") as fh:
+                      fh.write(java_src)
+                  r = subprocess.run(["java", "TcpProbe.java"], cwd=d,
+                                     capture_output=True, text=True, timeout=60)
+                  print((r.stdout or "").strip()
+                        or f"tcp-loopback java: FAIL rc={r.returncode} "
+                           f"{(r.stderr or '').strip()[:300]}")
+          except Exception as e:
+              print("tcp-loopback java: FAIL", e)
+          print("```")
+          PYEOF
+          echo "runner-probe done（明细见 job summary）"
       # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
       # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
       # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
@@ -422,11 +512,19 @@ jobs:
             { echo "## notes 探针失败 rc=$rc"; echo '```'; grep -E '^(verdict=|evidence |interact_rc=|avail_mb=|gate:|DEADLINE-|prep |apk copy|sample txt|no screenshot|no interact log)' logs/notes-pick.log | tail -n 30 || true; echo "--- tail -40 ---"; tail -n 40 logs/notes-pick.log; echo '```'; } >> "$SUMMARY"
             exit "$rc"
           fi
-          if ! grep -E '^verdict=PASS' logs/notes-pick.log | tail -n 1 | tee -a "$SUMMARY"; then
-            echo "::error::notes 探针 rc=0 但无 verdict=PASS 行, 不假绿"
-            echo "## notes 探针失败: rc=0 无 verdict=PASS 行" >> "$SUMMARY"
-            exit 1
-          fi
+          # 静默截断 T1-R2: 只认末条 verdict 且严格比对, 不靠
+          # 隐式 pipefail 兜底 (旧版 grep PASS|tail|tee 管道码取
+          # tee, 无 pipefail 时只有 FAIL 也放行; PASS 后再 FAIL
+          # 也放行)。判定与展示拆开: 先取末条 verdict= 行。
+          LAST_VERDICT=$(grep -E '^verdict=' logs/notes-pick.log | tail -n 1 || true)
+          case "$LAST_VERDICT" in
+            verdict=PASS|verdict=PASS\ *|verdict=PASS$'\t'*)
+              printf '%s\n' "$LAST_VERDICT" | tee -a "$SUMMARY" ;;
+            *)
+              echo "::error::notes 探针 rc=0 但末条 verdict 非 PASS: ${LAST_VERDICT:-<无 verdict 行>}, 不假绿"
+              echo "## notes 探针失败: rc=0 末条 verdict 非 PASS (${LAST_VERDICT:-无})" >> "$SUMMARY"
+              exit 1 ;;
+          esac
       # 汇总门 (2026-12-29 审计加固): 旧版只查 outcome=failure, 应跑
       # 探针被 skipped/cancelled/空 outcome (条件写错、步被跳过) 照样
       # 绿。现按 probe 值定应跑集 (与各探针步 if 条件同口径: fetch
