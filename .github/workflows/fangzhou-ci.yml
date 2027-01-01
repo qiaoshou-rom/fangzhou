@@ -640,8 +640,12 @@ jobs:
           # 只回证据: artifacts/external 是下载的样本 APK 不回传;
           # 截图 g2-*.png 与 run 记录 shot 路径同名, aggregate
           # merge 回 artifacts/ 后逐件 sha+PNG 真文件核验。
+          # logs/g2-*.log 含每 run 引擎原始日志 (run 记录 log
+          # 字段指向它, fail 诊断靠它; #61 全 rc2 时此日志未
+          # 回传, 根因只能靠本地复现) 与执行器总日志, 重叠无害。
           path: |
             fangzhou/peter-android-vm/logs/g2-runs-*.json
+            fangzhou/peter-android-vm/logs/g2-*.log
             fangzhou/peter-android-vm/logs/g2-run-shard*.log
             fangzhou/peter-android-vm/logs/regression.log
             fangzhou/peter-android-vm/logs/install.log
