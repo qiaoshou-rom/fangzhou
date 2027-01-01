@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "fangzhou=直跑首帧矩阵 / vm-kvm=虚拟机大内存专项 / rom-kvm=ROM大内存专项(需secret ROM_DOWNLOAD_URL)"
+        description: "fangzhou=直跑首帧矩阵 / g2-bare=G2裸臂同集ABBA(8件冷1热2共48runs) / vm-kvm=虚拟机大内存专项 / rom-kvm=ROM大内存专项(需secret ROM_DOWNLOAD_URL)"
         type: choice
-        options: [fangzhou, vm-kvm, rom-kvm]
+        options: [fangzhou, g2-bare, vm-kvm, rom-kvm]
         default: fangzhou
       rom_sha256:
         description: "rom-kvm: ROM包 sha256 (填了必验, 空则只记录实际值)"
@@ -67,7 +67,7 @@ jobs:
         run: |
           fail=0
           bad() { echo "::error::$1"; fail=1; }
-          case "$MODE" in fangzhou|vm-kvm|rom-kvm) ;; *) bad "mode 非法: $MODE";; esac
+          case "$MODE" in fangzhou|g2-bare|vm-kvm|rom-kvm) ;; *) bad "mode 非法: $MODE";; esac
           case "$PROBE" in none|mupdf|fdroid|notes|all) ;; *) bad "probe 非法: $PROBE";; esac
           case "$MEMORY_MB" in 4096|6144|8192|10240) ;; *) bad "memory_mb 非法: $MEMORY_MB";; esac
           case "$ROM_EVIDENCE" in summary|evidence) ;; *) bad "rom_evidence 非法: $ROM_EVIDENCE";; esac
@@ -75,6 +75,12 @@ jobs:
             [ "$MEMORY_MB" = 8192 ] || bad "mode=fangzhou 不用 memory_mb (现 $MEMORY_MB), 测大内存改 mode=vm-kvm/rom-kvm, 否则设回默认 8192"
             [ -z "$ROM_SHA256" ] || bad "mode=fangzhou 不用 rom_sha256, 清空或改 mode=rom-kvm"
             [ "$ROM_EVIDENCE" = summary ] || bad "mode=fangzhou 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
+          fi
+          if [ "$MODE" = g2-bare ]; then
+            [ "$PROBE" = none ] || bad "mode=g2-bare 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
+            [ "$MEMORY_MB" = 8192 ] || bad "mode=g2-bare 不用 memory_mb (现 $MEMORY_MB), 测大内存改 mode=vm-kvm/rom-kvm, 否则设回默认 8192"
+            [ -z "$ROM_SHA256" ] || bad "mode=g2-bare 不用 rom_sha256, 清空或改 mode=rom-kvm"
+            [ "$ROM_EVIDENCE" = summary ] || bad "mode=g2-bare 不用 rom_evidence (现 $ROM_EVIDENCE), 设回默认 summary"
           fi
           if [ "$MODE" = vm-kvm ]; then
             [ "$PROBE" = none ] || bad "mode=vm-kvm 不跑 fangzhou 探针 (probe=$PROBE 会被静默忽略), 设 probe=none 或改 mode=fangzhou"
@@ -129,11 +135,11 @@ jobs:
       # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
       # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
       # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
-      # 现登记 57 项 (run_item 实数, 2026-12-29 审计纠 workflow 旧称
-      # 53): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
-      # 且 >=57 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
+      # 现登记 62 项 (run_item 实数, 2027-01-01 G2 执行器入回归
+      # 61->62): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
+      # 且 >=62 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
       # 脚本自身只保证 PASS+FAIL=登记数, 删登记照样全 PASS)。
-      - name: 离线自测门（仅 shard0，全量 regression >=57 项）
+      - name: 离线自测门（仅 shard0，全量 regression >=62 项）
         if: matrix.shard == 0
         timeout-minutes: 10
         run: |
@@ -152,10 +158,10 @@ jobs:
           grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
           echo "regression rc=$rc"
           PASS_N=$(awk '/^REGRESSION PASS \([0-9]+\/[0-9]+\)[[:space:]]*$/{s=$3; gsub(/[()]/,"",s); split(s,a,"/"); if(a[1]==a[2]) n=a[1]} END{if(n!="") print n}' logs/regression.log)
-          echo "regression PASS_N=${PASS_N:-缺失} threshold=57"
-          if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 57 ]; then
-            echo "::error::regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57 (FAIL 行与尾部见 job summary)"
-            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=57"; echo '```'; grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
+          echo "regression PASS_N=${PASS_N:-缺失} threshold=62"
+          if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 62 ]; then
+            echo "::error::regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=62 (FAIL 行与尾部见 job summary)"
+            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=62"; echo '```'; grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
             tail -n 80 logs/regression.log
             if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
           fi
@@ -496,6 +502,251 @@ jobs:
           # 必有 logs/artifacts 证据 (矩阵 JSON/探针 log/verdict
           # log), 早败路径本已红, 此步再红只是点名无证据。
           if-no-files-found: error
+          retention-days: 14
+
+  # G2 裸臂 (2027-01-01): fangzhou vs apksim-bare 同集 8 件
+  # (config/samples-batch2.json 逐名逐 sha), ABBA 交错、冷1热2、
+  # 共 48 runs, 4 分片每片 2 样本 12 runs 同 job 内两臂交错
+  # (防跨 job 机器差异污染配对)。判据预注册写死在
+  # bin/g2-bare-exec.py: 两臂唯一参数差异=framework 插件,
+  # standby 全关、单 run 预算 120s、门禁 avail>=800MB; 胜负/
+  # 断层只认 g2-aggregate job 的 peer-ab compare 输出, 未达
+  # 判据 (pass 差>=2, 或 pass 同且配对首帧中位>=2 倍快且
+  # rss/wall 不劣 1.25 倍、配对>=2、截图真文件核验) 不称第一。
+  g2-bare:
+    needs: validate-inputs
+    if: inputs.mode == 'g2-bare'
+    runs-on: ubuntu-latest   # 公开仓 4vCPU/16GB
+    timeout-minutes: 120     # install + 12 runs 最坏 12x120s + 门禁等待 600s
+    strategy:
+      fail-fast: false       # 一片挂不拖全队, 死因各自回传; aggregate 缺片 fail-closed
+      matrix:
+        shard: [0, 1, 2, 3]  # 8 样本 4 片, 每片 2 样本 x 两臂 x 冷1热2 = 12 runs
+    env:
+      FANGZHOU_SHARD: ${{ matrix.shard }}
+      FANGZHOU_SHARDS: "4"
+      # 四片同 stamp: run 文件/截图名同批绑定, aggregate 按此
+      # stamp 恰核四片, 旧批/别批文件混入即计数不符 fail-closed
+      G2_STAMP: g2-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        working-directory: fangzhou/peter-android-vm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 解包方舟（仓内 tar 解压多一层 peter-android-vm/）
+        timeout-minutes: 5
+        working-directory: .
+        run: |
+          mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
+          ls fangzhou/peter-android-vm/bin/g2-bare-exec.py
+      - name: 系统依赖（bwrap/Xvfb/软件渲染；gcc/g++/python3-yaml 供离线回归）
+        timeout-minutes: 15
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap xvfb libegl1 libgles2 mesa-utils zstd gcc g++ python3-yaml
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "::warning::userns 放行失败, bwrap 隔离可能降级/G2 将响亮失败"
+      # 与 fangzhou 模式同门: shard0 全量 regression >=62 项,
+      # 红则本片不跑 G2, aggregate 随之 fail-closed 不 stitch。
+      - name: 离线自测门（仅 shard0，G2 全量 regression >=62 项）
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        run: |
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          bash bin/regression-selftest.sh > logs/regression.log 2>&1
+          rc=$?
+          set -e
+          grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
+          echo "regression rc=$rc"
+          PASS_N=$(awk '/^REGRESSION PASS \([0-9]+\/[0-9]+\)[[:space:]]*$/{s=$3; gsub(/[()]/,"",s); split(s,a,"/"); if(a[1]==a[2]) n=a[1]} END{if(n!="") print n}' logs/regression.log)
+          echo "regression PASS_N=${PASS_N:-缺失} threshold=62"
+          if [ "$rc" -ne 0 ] || [ -z "$PASS_N" ] || [ "$PASS_N" -lt 62 ]; then
+            echo "::error::regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=62 (FAIL 行与尾部见 job summary)"
+            { echo "## regression 门红 rc=$rc pass_n=${PASS_N:-缺失} threshold=62"; echo '```'; grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true; echo "--- tail -80 ---"; tail -n 80 logs/regression.log; echo '```'; } >> "$SUMMARY"
+            tail -n 80 logs/regression.log
+            if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
+          fi
+          echo "regression 门 PASS: $PASS_N 项全过" | tee -a "$SUMMARY"
+      - name: 恢复转换/引擎缓存（restore 可取 fangzhou 同片缓存，save 走 g2 key 防互踩）
+        uses: actions/cache@v4
+        with:
+          path: |
+            fangzhou/peter-android-vm/state/sim-cache
+            fangzhou/peter-android-vm/state/turbo-cache
+            fangzhou/peter-android-vm/runtime/downloads
+            fangzhou/peter-android-vm/artifacts/external
+            fangzhou/peter-android-vm/runtime/apksim-spike/rootfs
+            fangzhou/peter-android-vm/runtime/apksim-spike/.engine-installed
+            fangzhou/peter-android-vm/runtime/linux-apk
+            fangzhou/peter-android-vm/runtime/android-sdk/platforms/android-36
+            fangzhou/peter-android-vm/runtime/android-sdk/build-tools/35.0.0
+            fangzhou/peter-android-vm/runtime/translator-spike/bridge
+          key: g2-cache-v2-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: |
+            g2-cache-v2-shard${{ matrix.shard }}-
+            fangzhou-cache-v2-shard${{ matrix.shard }}-
+            fangzhou-cache-v2-
+      - name: 云上直连适配（无 egress 代理/CA 刷新）
+        run: |
+          unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
+          echo "PETER_EGRESS_REFRESH_FAST=1" >> "$GITHUB_ENV"
+          free -m; nproc
+      - name: 引擎安装（官方来源下载+哈希校验，见 README/SELECTION）
+        timeout-minutes: 30
+        run: |
+          mkdir -p logs; set +e; ./bin/peter-vm install > logs/install.log 2>&1; rc=$?; set -e; tail -n 30 logs/install.log; echo "install rc=$rc"; exit "$rc"
+      - name: apksim 引擎安装（包内不带 rootfs, 官方 ghcr 固定 digest 逐层校验; cache 命中跳过）
+        timeout-minutes: 30
+        run: |
+          mkdir -p logs; set +e; { python3 bin/install-apksim-engine.py && python3 bin/install-apksim-engine.py --check; } > logs/install-apksim.log 2>&1; rc=$?; set -e; tail -n 30 logs/install-apksim.log; echo "install-apksim rc=$rc"; exit "$rc"
+      - name: G2 裸臂本分片（--fetch 只下本片 2 样本验 sha；ABBA 冷1热2 共 12 runs）
+        timeout-minutes: 60
+        run: |
+          mkdir -p logs
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          python3 bin/g2-bare-exec.py run --fetch --shard "${{ matrix.shard }}" --shards 4 --stamp "$G2_STAMP" --out-dir logs > "logs/g2-run-shard${{ matrix.shard }}.log" 2>&1
+          rc=$?
+          set -e
+          tail -n 30 "logs/g2-run-shard${{ matrix.shard }}.log" || true
+          echo "g2-bare shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP"
+          { echo "## G2 shard${{ matrix.shard }} rc=$rc stamp=$G2_STAMP"; echo '```'; grep -E '^run(:| seq)' "logs/g2-run-shard${{ matrix.shard }}.log" | tail -n 20 || true; echo '```'; } >> "$SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::G2 shard${{ matrix.shard }} 失败 rc=$rc (125=门禁等待超时整批中止不记 fail; 证据见 artifact g2-bare-shard${{ matrix.shard }})"
+            exit "$rc"
+          fi
+          # 证据完整性: 本片 run 文件须恰 12 runs 且坐标/stamp 对账,
+          # 不齐不许绿 (aggregate 还会再核四片共 48)。
+          python3 - "${{ matrix.shard }}" "$G2_STAMP" <<'PYEOF'
+          import json, sys
+          shard, stamp = int(sys.argv[1]), sys.argv[2]
+          path = f"logs/g2-runs-{stamp}-shard{shard}of4.json"
+          doc = json.load(open(path, encoding="utf-8"))
+          ok = (doc.get("schema") == "g2-runs/1" and doc.get("shard") == shard
+                and doc.get("shards") == 4 and doc.get("stamp") == stamp
+                and len(doc.get("runs", [])) == 12)
+          print(f"g2 evidence {path} runs={len(doc.get('runs', []))} ok={ok}")
+          sys.exit(0 if ok else 1)
+          PYEOF
+      - name: 回传 G2 分片证据（g2-runs json + 截图 + 日志，aggregate 按此汇总）
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: g2-bare-shard${{ matrix.shard }}
+          # 只回证据: artifacts/external 是下载的样本 APK 不回传;
+          # 截图 g2-*.png 与 run 记录 shot 路径同名, aggregate
+          # merge 回 artifacts/ 后逐件 sha+PNG 真文件核验。
+          path: |
+            fangzhou/peter-android-vm/logs/g2-runs-*.json
+            fangzhou/peter-android-vm/logs/g2-run-shard*.log
+            fangzhou/peter-android-vm/logs/regression.log
+            fangzhou/peter-android-vm/logs/install.log
+            fangzhou/peter-android-vm/logs/install-apksim.log
+            fangzhou/peter-android-vm/artifacts/g2-*.png
+            !fangzhou/peter-android-vm/**/*.apk
+            !fangzhou/peter-android-vm/**/*.keystore
+            !fangzhou/peter-android-vm/**/*.jks
+          if-no-files-found: error
+          retention-days: 14
+
+  # G2 汇总: 四分片证据齐全才 aggregate + peer-ab compare。
+  # 缺片/任一片红一律 fail-closed 点名, 不 stitch 部分分片、
+  # 不拿旧批 artifact 拼盘 (stamp 绑 run_id+attempt 恰核)。
+  g2-aggregate:
+    needs: [validate-inputs, g2-bare]
+    if: always() && inputs.mode == 'g2-bare' && needs.validate-inputs.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      G2_STAMP: g2-${{ github.run_id }}-${{ github.run_attempt }}
+      G2_RESULT: ${{ needs.g2-bare.result }}
+    defaults:
+      run:
+        working-directory: fangzhou/peter-android-vm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 解包方舟
+        timeout-minutes: 5
+        working-directory: .
+        run: mkdir -p fangzhou && tar xzf peter-apk-tool.tar.gz -C fangzhou
+      - name: 缺片检查（任一分片未 success 即 fail-closed，不 stitch）
+        run: |
+          if [ "$G2_RESULT" != success ]; then
+            echo "::error::G2 四分片未全 success (needs.g2-bare.result=$G2_RESULT), 缺片/红片不 stitch, 不出 compare 结论"
+            echo "## G2 aggregate fail-closed: 分片结果 $G2_RESULT, 未汇总未判胜负" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          echo "G2 四分片全 success, stamp=$G2_STAMP, 开始汇总"
+      - name: 取回四分片证据（merge 回 logs/ + artifacts/ 原路径）
+        uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          pattern: g2-bare-shard*
+          merge-multiple: true
+          path: fangzhou/peter-android-vm
+      - name: 四分片完整性核验（恰 4 文件同 stamp、每片 12 runs、共 48）
+        timeout-minutes: 5
+        run: |
+          python3 - "$G2_STAMP" <<'PYEOF'
+          import glob, json, sys
+          stamp = sys.argv[1]
+          files = sorted(glob.glob("logs/g2-runs-*.json"))
+          want = [f"logs/g2-runs-{stamp}-shard{i}of4.json" for i in range(4)]
+          if files != want:
+              print(f"::error::G2 run 文件不齐/混批: got={files} want={want}, 不 stitch")
+              sys.exit(1)
+          total = 0
+          for i, path in enumerate(want):
+              doc = json.load(open(path, encoding="utf-8"))
+              runs = doc.get("runs", [])
+              if (doc.get("schema") != "g2-runs/1" or doc.get("shard") != i
+                      or doc.get("shards") != 4 or doc.get("stamp") != stamp
+                      or len(runs) != 12):
+                  print(f"::error::G2 分片坐标/runs 不符 {path}: shard={doc.get('shard')} shards={doc.get('shards')} stamp={doc.get('stamp')} runs={len(runs)}")
+                  sys.exit(1)
+              total += len(runs)
+          print(f"G2 四分片完整: 4 files, {total} runs, stamp={stamp}")
+          sys.exit(0 if total == 48 else 1)
+          PYEOF
+      - name: G2 aggregate（48 runs 聚合两臂 peer 输入 + 冷热副表，完整性不过不落盘）
+        timeout-minutes: 10
+        run: |
+          mkdir -p logs/g2-aggregate
+          set -o pipefail
+          python3 bin/g2-bare-exec.py aggregate "logs/g2-runs-$G2_STAMP-shard0of4.json" "logs/g2-runs-$G2_STAMP-shard1of4.json" "logs/g2-runs-$G2_STAMP-shard2of4.json" "logs/g2-runs-$G2_STAMP-shard3of4.json" --out-dir logs/g2-aggregate --stamp "$G2_STAMP" 2>&1 | tee logs/g2-aggregate/aggregate.log
+      - name: peer-ab compare 主判据（未达判据不称第一）
+        timeout-minutes: 10
+        run: |
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          set +e
+          python3 bin/peer-ab.py logs/g2-aggregate/peer-fangzhou-g2.json logs/g2-aggregate/peer-apksim-bare-g2.json --manifest config/samples-batch2.json > logs/g2-aggregate/peer-compare.txt 2>&1
+          rc=$?
+          set -e
+          cat logs/g2-aggregate/peer-compare.txt
+          { echo "## G2 peer-ab compare (同集8件 ABBA 冷1热2 48runs, stamp=$G2_STAMP)"; echo '```'; cat logs/g2-aggregate/aggregate.log; cat logs/g2-aggregate/peer-compare.txt; echo '```'; echo "判据: 断层/第一只认 compare tier_gap (pass 差>=2, 或 pass 同且配对首帧中位>=2 倍快且 rss/wall 不劣 1.25 倍、配对>=2、截图真文件核验); 未达不称第一。"; } >> "$SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::peer-ab compare inconclusive/失败 rc=$rc, 不出胜负结论"
+            exit "$rc"
+          fi
+      - name: 回传 G2 汇总证据（peer 输入 + 冷热副表 + compare + 代表跑截图）
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: g2-bare-aggregate
+          path: |
+            fangzhou/peter-android-vm/logs/g2-aggregate/
+            fangzhou/peter-android-vm/artifacts/apksim-*-g2-*.png
+            !fangzhou/peter-android-vm/**/*.apk
+            !fangzhou/peter-android-vm/**/*.keystore
+            !fangzhou/peter-android-vm/**/*.jks
+          if-no-files-found: warn
           retention-days: 14
 
   vm-kvm:
