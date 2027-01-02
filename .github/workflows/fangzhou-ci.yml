@@ -157,17 +157,57 @@ jobs:
       # 对错, 探针红只出 warning 不拖红整批; 首跑取证后再定是否升
       # fail-closed。放在系统依赖后、regression/C 探针门前: C 探针门
       # 可能 apt 装 JDK21, 须在此之前测 runner 预装 Java 原貌。
+      # serial-overlap v2: 探针已并入下方 regression 门步后台重叠跑
+      # (原独立步 9.056s 串行), 不再单独成步; 仅 yaml 模拟经
+      # FANGZHOU_SKIP_RUNNER_PROBE=1 跳过 (防 8 场景真跑探针爆项超时)。
       - name: "⏱ mark apt-deps"
         if: always()
         working-directory: .
         run: line="apt-deps $(date +%s.%N)"; echo "STEP_TIMING $line"; echo "$line" >> "${RUNNER_TEMP:-/tmp}/fangzhou-step-timing.tsv" || true
-      - name: runner 环境探针（Chrome/Java/TCP loopback，仅 shard0，信息性）
+      # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
+      # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
+      # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
+      # 现登记 62 项 (run_item 实数, 2027-01-01 G2 执行器入回归
+      # 61->62): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
+      # 且 >=62 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
+      # 脚本自身只保证 PASS+FAIL=登记数, 删登记照样全 PASS)。
+      - name: "⏱ mark runner-probe"
+        if: always()
+        working-directory: .
+        run: line="runner-probe $(date +%s.%N)"; echo "STEP_TIMING $line"; echo "$line" >> "${RUNNER_TEMP:-/tmp}/fangzhou-step-timing.tsv" || true
+      - name: 离线自测门（仅 shard0，全量 regression >=62 项）
         if: matrix.shard == 0
-        continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 10
         run: |
+          # 云#33/#34: summary 见 REGRESSION PASS 但本步 exit1, FAIL 行
+          # 只在步骤日志里浏览器读不到。现 rc/PASS_N/FAIL 行/尾部全写
+          # job summary 明示; 提取改 awk 双数核等 (不靠 sed 反向引用),
+          # 显式 if 退出 (不靠 &&/|| 链在 GH bash -eo pipefail 下语义)。
+          # 本地模拟 (stub regression 八场景) 已入 regression 的
+          # syntax:yaml-workflow 项, 改本块须同步过该模拟。
+          mkdir -p logs
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
-          python3 - <<'PYEOF' | tee -a "$SUMMARY"
+          # runner 环境探针与 regression 重叠 (信息性, 零判据): 原独立步
+          # #68 实测 9.056s 纯串行。探针只读 runner 环境 (Chrome/Java
+          # 版本+TCP loopback, 临时目录编译), 不写工作树, 与 regression
+          # 池无共享状态; 本步回收后才进 c-probe, 仍在 apt 装 JDK21
+          # 之前完成, 预装 Java 原貌口径不变。rc 只记录不置红 (等价原
+          # continue-on-error), timeout 180 等价原步 3min 上限。
+          # 内层 set +e: 探针 rc!=0 时也必须落盘 rc (继承 -e 会在 echo
+          # 前退出, 超时/失败不可区分)。setsid 让探针子 shell 自成
+          # 进程组 (整组 kill 不误伤主 shell); 无 setsid 退化普通
+          # 后台。FANGZHOU_SKIP_RUNNER_PROBE
+          # 仅供 regression 的 yaml 模拟注入: 模拟 8 场景若真跑探针
+          # 约 8x9s>60s 项超时假红, 生产步不设此变量。
+          PROBE_PID=""
+          if [ -n "${FANGZHOU_SKIP_RUNNER_PROBE:-}" ]; then
+            echo "runner-probe skipped (FANGZHOU_SKIP_RUNNER_PROBE set)"
+          else
+            rm -f logs/runner-probe.rc logs/runner-probe.log
+            if command -v setsid >/dev/null 2>&1; then PROBE_LAUNCH="setsid bash -s"; else PROBE_LAUNCH="bash -s"; fi
+            $PROBE_LAUNCH > logs/runner-probe.log 2>&1 <<'PROBE_EOF' &
+          set +e
+          timeout 180 python3 - <<'PYEOF'
           import os, shutil, socket, subprocess, tempfile, threading
           print("## runner 环境探针（Chrome/Java/TCP）")
           print("```")
@@ -243,34 +283,58 @@ jobs:
               print("tcp-loopback java: FAIL", e)
           print("```")
           PYEOF
-          echo "runner-probe done（明细见 job summary）"
-      # 全量 regression 作云门 (2026-12-29 升): heal/fail-diagnose/
-      # fourmytravels/ndk/rom 五项已去本地依赖 (合成 fixture/stub 树,
-      # 判据不放宽), 云包纯树本地模拟曾 53/53 PASS 32s (avail~625MB)。
-      # 现登记 62 项 (run_item 实数, 2027-01-01 G2 执行器入回归
-      # 61->62): 汇总行守卫与下方 C 探针门同口径, PASS 数须与登记数相等
-      # 且 >=62 只许增不许减 (减项须同步改下限并说明, 防删测假绿;
-      # 脚本自身只保证 PASS+FAIL=登记数, 删登记照样全 PASS)。
-      - name: "⏱ mark runner-probe"
-        if: always()
-        working-directory: .
-        run: line="runner-probe $(date +%s.%N)"; echo "STEP_TIMING $line"; echo "$line" >> "${RUNNER_TEMP:-/tmp}/fangzhou-step-timing.tsv" || true
-      - name: 离线自测门（仅 shard0，全量 regression >=62 项）
-        if: matrix.shard == 0
-        timeout-minutes: 10
-        run: |
-          # 云#33/#34: summary 见 REGRESSION PASS 但本步 exit1, FAIL 行
-          # 只在步骤日志里浏览器读不到。现 rc/PASS_N/FAIL 行/尾部全写
-          # job summary 明示; 提取改 awk 双数核等 (不靠 sed 反向引用),
-          # 显式 if 退出 (不靠 &&/|| 链在 GH bash -eo pipefail 下语义)。
-          # 本地模拟 (stub regression 八场景) 已入 regression 的
-          # syntax:yaml-workflow 项, 改本块须同步过该模拟。
-          mkdir -p logs
-          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo $? > logs/runner-probe.rc
+          PROBE_EOF
+            PROBE_PID=$!
+          fi
           set +e
           bash bin/regression-selftest.sh > logs/regression.log 2>&1
           rc=$?
           set -e
+          # 探针回收宽限 30s (60x0.5): regression 结束后探针还没完
+          # 只再等 30s, 超时整组 kill 并记 rc=124/截断 (信息性可丢)。
+          # 保 fail-fast 与本步原 10min 预算: 不让探针 wait 残余
+          # (上限 180s) 把门 summary/判定拖进步超时。常态探针 9s
+          # 远早于 regression 结束, 此循环零等待直接回收。
+          if [ -n "$PROBE_PID" ]; then
+            probe_waited=0
+            while kill -0 "$PROBE_PID" 2>/dev/null && [ "$probe_waited" -lt 60 ]; do
+              sleep 0.5; probe_waited=$((probe_waited + 1))
+            done
+            if kill -0 "$PROBE_PID" 2>/dev/null; then
+              # GNU timeout 非 --foreground 自成进程组, 只 kill 探针
+              # 组够不到 timeout/python (本地合成桩实测留孤儿)。
+              # 先按父子链收全部 descendants, 再 TERM 组+子孙+根,
+              # 2s 不退补 KILL。pgrep 缺失时退化为组+根 kill。
+              probe_desc=""; probe_frontier="$PROBE_PID"
+              while [ -n "$probe_frontier" ]; do
+                probe_next=""
+                for probe_p in $probe_frontier; do
+                  probe_kids=$(pgrep -P "$probe_p" 2>/dev/null || true)
+                  if [ -n "$probe_kids" ]; then
+                    probe_desc="$probe_desc $probe_kids"
+                    probe_next="$probe_next $probe_kids"
+                  fi
+                done
+                probe_frontier="$probe_next"
+              done
+              kill -TERM -- "-$PROBE_PID" 2>/dev/null || true
+              kill -TERM $probe_desc "$PROBE_PID" 2>/dev/null || true
+              probe_waited=0
+              while kill -0 "$PROBE_PID" 2>/dev/null && [ "$probe_waited" -lt 4 ]; do
+                sleep 0.5; probe_waited=$((probe_waited + 1))
+              done
+              kill -KILL -- "-$PROBE_PID" 2>/dev/null || true
+              kill -KILL $probe_desc "$PROBE_PID" 2>/dev/null || true
+              wait "$PROBE_PID" || true
+              echo 124 > logs/runner-probe.rc
+              echo "runner-probe 截断: regression 后宽限 30s 未完, 已 kill 记 rc=124 (信息性)" >> logs/runner-probe.log
+            else
+              wait "$PROBE_PID" || true
+            fi
+            cat logs/runner-probe.log >> "$SUMMARY" || true
+            echo "runner-probe rc=$(cat logs/runner-probe.rc 2>/dev/null || echo 缺失) (信息性, 不置红, 明细见 job summary)"
+          fi
           grep -E '^(FAIL|    \| FAIL|selftest FAIL|    \| selftest FAIL|REGRESSION|== 汇总|失败项)' logs/regression.log | tail -n 30 || true
           echo "regression rc=$rc"
           PASS_N=$(awk '/^REGRESSION PASS \([0-9]+\/[0-9]+\)[[:space:]]*$/{s=$3; gsub(/[()]/,"",s); split(s,a,"/"); if(a[1]==a[2]) n=a[1]} END{if(n!="") print n}' logs/regression.log)
@@ -436,13 +500,32 @@ jobs:
           mkdir -p logs
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
           failed=""
+          # 子步并行 (零判据): 四子步写面不重叠 (simulator 引擎树+
+          # android-sdk/platforms / translator-spike/bridge / 探针
+          # 样本 / android-sdk/build-tools; 同 SDK 根、不同子目录),
+          # 无共享锁, #68 全 cache 命中仍串行 8.299s
+          # (各约 2s python 启动+校验)。现并行启动、按原序回收:
+          # summary/failed 名单顺序与串行版一致, 任一子步失败仍
+          # 末尾统一红; build-tools35-d8 依赖 sdkmanager 结果,
+          # 仍在全部回收后串行跑。冷 cache 时四路下载共享带宽,
+          # 总时长不劣于串行量级。
+          declare -A SUB_PID=()
           run_sub() {
             name="$1"; shift
-            echo "== fetch 子步 $name: $*"
-            set +e
-            "$@" > "logs/fetch-$name.log" 2>&1
-            rc=$?
-            set -e
+            echo "== fetch 子步 $name (并行启动): $*"
+            # 启动前删陈旧 rc/log: 子步若在写 rc 前被杀, 回收须见
+            # 缺失而非上轮残留的 rc=0 假绿 (fail-closed)。
+            rm -f "logs/fetch-$name.rc" "logs/fetch-$name.log"
+            ( set +e; "$@" > "logs/fetch-$name.log" 2>&1; echo $? > "logs/fetch-$name.rc" ) &
+            SUB_PID[$name]=$!
+          }
+          collect_sub() {
+            name="$1"
+            wait "${SUB_PID[$name]}" || true
+            rc=$(cat "logs/fetch-$name.rc" 2>/dev/null || echo 1)
+            # 空/非数字 rc (写 rc 时被杀截断等) 一律按失败记 1:
+            # 空串进 [ -ne ] 会报错被 if 当假, 假绿 (fail-open)。
+            case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
             tail -n 20 "logs/fetch-$name.log" || true
             echo "fetch 子步 $name rc=$rc"
             echo "- fetch 子步 $name rc=$rc" >> "$SUMMARY"
@@ -456,19 +539,16 @@ jobs:
           run_sub bridge bash -c 'python3 bin/install-bridge.py && python3 bin/install-bridge.py --check'
           run_sub fetch-assets bash -c 'python3 bin/fetch-probe-assets.py --only all && python3 bin/fetch-probe-assets.py --check'
           # pkgprobe 重建 probeapp 需 build-tools 35: install 只装 config 的 34,
-          # 且 34 的 d8 对 KeystoreProbe 匿名类 NPE (2026-12-28 本地模拟云工具链实锤)
-          if [ ! -x runtime/android-sdk/build-tools/35.0.0/d8 ]; then
-            export JAVA_HOME="$PWD/runtime/java"
-            # 有限 30 行 y 代替 yes|: GH 默认 bash -eo pipefail,
-            # 许可证已在 install 步接受时 sdkmanager 不读 stdin,
-            # yes 填满 pipe 后 SIGPIPE rc141 误红整步 (云#28 隐患);
-            # 30 行远小于 pipe buffer, 生产者先写完正常退出。
-            run_sub build-tools35 bash -c 'runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0" <<< "$(printf "y\n%.0s" {1..30})"'
-          else
-            echo "fetch 子步 build-tools35 rc=0 (d8 已在位, 跳过 sdkmanager)"
-            echo "- fetch 子步 build-tools35 rc=0 (d8 已在位)" >> "$SUMMARY"
-          fi
+          # 且 34 的 d8 对 KeystoreProbe 匿名类 NPE (2026-12-28 本地模拟云工具链实锤)。
+          # d8 已在位跳过 sdkmanager 的判断移入子步内 (并行下语义不变);
+          # 有限 30 行 y 代替 yes| 防 SIGPIPE rc141 (云#28 隐患, 同旧版)。
+          run_sub build-tools35 bash -c 'if [ -x runtime/android-sdk/build-tools/35.0.0/d8 ]; then echo "d8 已在位, 跳过 sdkmanager"; else export JAVA_HOME="$PWD/runtime/java"; runtime/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/runtime/android-sdk" "build-tools;35.0.0" <<< "$(printf "y\n%.0s" {1..30})"; fi'
+          collect_sub simulator
+          collect_sub bridge
+          collect_sub fetch-assets
+          collect_sub build-tools35
           run_sub build-tools35-d8 ls runtime/android-sdk/build-tools/35.0.0/d8
+          collect_sub build-tools35-d8
           if [ -n "$failed" ]; then
             echo "::error::探针资产取件失败子步:$failed (死因尾部见 job summary, 全量 logs/fetch-*.log), 其余资产已尽量备齐"
             echo "## probe fetch 失败子步:$failed" >> "$SUMMARY"
@@ -539,7 +619,11 @@ jobs:
           # 复核, 判据与旧裸跑完全一致。
           mkdir -p logs 2>/dev/null || true
           set +e
-          if [ -d logs ] && [ ! -L logs ] && [ -w logs ]; then
+          # tee 目标预置 symlink 时 tee 会截断目标、summary grep
+          # 会跟随读特殊文件挂步: 只认缺失/普通文件, 否则裸跑
+          if [ -d logs ] && [ ! -L logs ] && [ -w logs ] \
+              && [ ! -L logs/pkgprobe-stdout.log ] \
+              && { [ ! -e logs/pkgprobe-stdout.log ] || [ -f logs/pkgprobe-stdout.log ]; }; then
             bash bin/pkgprobe-probe.sh 2>&1 | tee logs/pkgprobe-stdout.log
             rc=${PIPESTATUS[0]}
           else
@@ -548,7 +632,7 @@ jobs:
           fi
           set -e
           echo "pkgprobe rc=$rc (全量 logs/pkgprobe-stdout.log)"
-          { echo "## pkgprobe substep (prep 黑盒拆解)"; echo '```'; grep -E '^substep=' logs/pkgprobe-stdout.log 2>/dev/null || echo "(无 substep 行, 见全量日志)"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2>/dev/null || true
+          { echo "## pkgprobe substep (prep 黑盒拆解)"; echo '```'; if [ -f logs/pkgprobe-stdout.log ] && [ ! -L logs/pkgprobe-stdout.log ]; then grep -E -m 32 '^substep=[a-z-]+ elapsed=([0-9]+\.[0-9]+|na)s epoch=[0-9]+\.[0-9]+$' logs/pkgprobe-stdout.log 2>/dev/null || echo "(无 substep 行, 见全量日志)"; else echo "(无 substep 行, 见全量日志)"; fi; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2>/dev/null || true
           exit "$rc"
       - name: "⏱ mark probe-pkgprobe"
         if: always()
