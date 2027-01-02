@@ -361,6 +361,20 @@ jobs:
           restore-keys: |
             fangzhou-cache-v2-shard${{ matrix.shard }}-
             fangzhou-cache-v2-
+      # Java 独立 cache (A 方案): 不并入上方主 cache 的 path 集——
+      # actions/cache 的 version 是 path 集哈希, 改 path 集会让旧
+      # 主缓存全部失配、首轮全量 miss。独立块只新增 java 一条,
+      # 主缓存 version/key 不变、零失配。滚动 key 与主缓存同纪律
+      # (每轮 save 新 key, restore 取同片最近一份), 坏/残 java
+      # 下一轮可自愈或 fail-closed, 不靠不可变 key 长期钉死。
+      - name: 恢复 Java 缓存（独立 cache，install_java 命中 -version 早退）
+        uses: actions/cache@v4
+        with:
+          path: fangzhou/peter-android-vm/runtime/java
+          key: fangzhou-java-v1-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: |
+            fangzhou-java-v1-shard${{ matrix.shard }}-
+            fangzhou-java-v1-
       - name: "⏱ mark cache-restore"
         if: always()
         working-directory: .
@@ -515,7 +529,27 @@ jobs:
         if: matrix.shard == 0 && (inputs.probe == 'fdroid' || inputs.probe == 'all')
         continue-on-error: true
         timeout-minutes: 15
-        run: bash bin/pkgprobe-probe.sh
+        run: |
+          # 候选 C 埋点 (零判据变化): stdout+stderr tee 落
+          # logs/pkgprobe-stdout.log (evidence artifact 整 logs/
+          # 回传), 脚本 substep= 行拆步首 prep 黑盒
+          # (fetch-deps/build/start/等待)。步 outcome 只认探针
+          # rc (PIPESTATUS[0]), tee/mkdir/summary 失败不红步
+          # (fail-open, logs 不可用时退回裸跑); 不加 verdict
+          # 复核, 判据与旧裸跑完全一致。
+          mkdir -p logs 2>/dev/null || true
+          set +e
+          if [ -d logs ] && [ ! -L logs ] && [ -w logs ]; then
+            bash bin/pkgprobe-probe.sh 2>&1 | tee logs/pkgprobe-stdout.log
+            rc=${PIPESTATUS[0]}
+          else
+            bash bin/pkgprobe-probe.sh
+            rc=$?
+          fi
+          set -e
+          echo "pkgprobe rc=$rc (全量 logs/pkgprobe-stdout.log)"
+          { echo "## pkgprobe substep (prep 黑盒拆解)"; echo '```'; grep -E '^substep=' logs/pkgprobe-stdout.log 2>/dev/null || echo "(无 substep 行, 见全量日志)"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2>/dev/null || true
+          exit "$rc"
       - name: "⏱ mark probe-pkgprobe"
         if: always()
         working-directory: .
@@ -845,6 +879,17 @@ jobs:
             g2-cache-v2-shard${{ matrix.shard }}-
             fangzhou-cache-v2-shard${{ matrix.shard }}-
             fangzhou-cache-v2-
+      # Java 独立 cache (A 方案, 同 fangzhou 侧理由): restore 可取
+      # fangzhou 同片 java, save 走 g2 key 防互踩, 与主缓存同纪律。
+      - name: 恢复 Java 缓存（独立 cache，restore 可取 fangzhou 同片）
+        uses: actions/cache@v4
+        with:
+          path: fangzhou/peter-android-vm/runtime/java
+          key: g2-java-v1-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: |
+            g2-java-v1-shard${{ matrix.shard }}-
+            fangzhou-java-v1-shard${{ matrix.shard }}-
+            fangzhou-java-v1-
       - name: "⏱ mark cache-restore"
         if: always()
         working-directory: .
